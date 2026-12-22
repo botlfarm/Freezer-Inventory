@@ -265,8 +265,16 @@ export interface ListImmediateTriggers {
   lastTriggeredAt?: string;
 }
 
+export type CustomListItemKind = 'product' | 'label';
+
+export type LabelRestockScope = 'global' | 'home' | 'processor';
+
 export interface CustomListItem {
   productId: string;
+  itemKind?: CustomListItemKind;
+  labelTypeId?: string;
+  locationId?: string;
+  labelScope?: LabelRestockScope;
   notes?: string;
   addedAt?: string;
   notifyEnabled?: boolean;
@@ -459,6 +467,96 @@ export type ButcherReportMode = 'actuals' | 'estimates' | 'exclude_flagged';
 
 export type ButcherBaselineGroupingMode = 'species' | 'species_and_butcher';
 
+export type LabelWasteMode = 'percentage' | 'fixed';
+
+export type LabelTransactionType =
+  | 'receive_rolls'
+  | 'transfer_out'
+  | 'transfer_in'
+  | 'order_consumption'
+  | 'onsite_usage'
+  | 'manual_adjustment'
+  | 'zero_out_reconcile';
+
+export interface LabelType {
+  id: string;
+  name: string;
+  rollSize: number;
+  supplier?: string;
+  sku?: string;
+  color?: string;
+  notes?: string;
+  globalLowStockThreshold?: number;
+  homeLowStockThreshold?: number;
+  restockListId?: string;
+  homeRestockListId?: string;
+  autoRemoveFromList?: boolean;
+  isArchived?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface LabelProcessorConfig {
+  id: string;
+  labelTypeId: string;
+  locationId: string;
+  wasteMode: LabelWasteMode;
+  wasteValue: number;
+  lowStockThreshold?: number;
+  restockListId?: string;
+  autoRemoveFromList?: boolean;
+  notes?: string;
+  updatedAt?: string;
+}
+
+export interface LabelDefaultRule {
+  id: string;
+  locationId: string;
+  speciesId?: string;
+  useCustomLabels: boolean;
+  labelTypeId?: string;
+  updatedAt?: string;
+}
+
+export interface LabelBalance {
+  id: string;
+  labelTypeId: string;
+  locationId: string;
+  quantityLabels: number;
+  lastReconciledAt?: string;
+  updatedAt?: string;
+}
+
+export interface LabelTransaction {
+  id: string;
+  labelTypeId: string;
+  locationId: string;
+  counterpartyLocationId?: string;
+  type: LabelTransactionType;
+  quantityDelta: number;
+  rollsDelta?: number;
+  rollSizeSnapshot: number;
+  orderId?: string;
+  packageCount?: number;
+  wasteCount?: number;
+  wasteMode?: LabelWasteMode;
+  wasteValue?: number;
+  balanceAfter: number;
+  notes?: string;
+  createdAt: string;
+  createdBy?: string;
+}
+
+export interface ButcherLabelAlertSettings {
+  enabled: boolean;
+  notifyOnGlobalLow: boolean;
+  notifyOnHomeLow: boolean;
+  notifyOnLocationLow: boolean;
+  includeInDailyDigest: boolean;
+  channelIds: string[];
+  recipientOverride?: string;
+}
+
 export interface ButcherOrder {
   id: string;
   orderNumber: string;
@@ -485,6 +583,11 @@ export interface ButcherOrder {
   tagIds?: string[];
   auditClosed?: boolean;
   auditClosedAt?: string;
+  useCustomLabels?: boolean;
+  labelTypeId?: string;
+  labelPackagesCount?: number;
+  labelWasteCount?: number;
+  labelTotalDeducted?: number;
 }
 
 
@@ -549,6 +652,11 @@ export type InventoryState = {
   appConfig?: AppConfigItem[];
   pwaDevices?: PwaDevice[];
   undoJournal?: UndoSqlJournalEntry[];
+  labelTypes?: LabelType[];
+  labelProcessorConfigs?: LabelProcessorConfig[];
+  labelDefaults?: LabelDefaultRule[];
+  labelBalances?: LabelBalance[];
+  labelTransactions?: LabelTransaction[];
 };
 
 export type View = 'freezer' | 'product' | 'library' | 'history' | 'reconcile' | 'import' | 'display_case' | 'restock' | 'offsite' | 'butcher_records' | 'traceability' | 'voice';
@@ -665,7 +773,18 @@ export type Action =
   | { type: 'ADD_VOICE_DICTIONARY_ENTRY'; payload: { entry: VoiceDictionaryEntry } }
   | { type: 'EDIT_VOICE_DICTIONARY_ENTRY'; payload: { id: string; updates: Partial<Omit<VoiceDictionaryEntry, 'id'>> } }
   | { type: 'DELETE_VOICE_DICTIONARY_ENTRY'; payload: { id: string } }
-  | { type: 'PURGE_HISTORY'; payload: { olderThanDays?: number; keepMax?: number; clearAll?: boolean } };
+  | { type: 'PURGE_HISTORY'; payload: { olderThanDays?: number; keepMax?: number; clearAll?: boolean } }
+  | { type: 'ADD_LABEL_TYPE'; payload: { labelType: Omit<LabelType, 'id'> & { id?: string } } }
+  | { type: 'EDIT_LABEL_TYPE'; payload: { id: string; updates: Partial<Omit<LabelType, 'id'>> } }
+  | { type: 'DELETE_LABEL_TYPE'; payload: { id: string } }
+  | { type: 'UPSERT_LABEL_PROCESSOR_CONFIG'; payload: { config: Omit<LabelProcessorConfig, 'id'> & { id?: string } } }
+  | { type: 'DELETE_LABEL_PROCESSOR_CONFIG'; payload: { id: string } }
+  | { type: 'UPSERT_LABEL_DEFAULT_RULE'; payload: { rule: Omit<LabelDefaultRule, 'id'> & { id?: string } } }
+  | { type: 'DELETE_LABEL_DEFAULT_RULE'; payload: { id: string } }
+  | { type: 'RECEIVE_LABEL_STOCK'; payload: { labelTypeId: string; quantityLabels?: number; rolls?: number; notes?: string } }
+  | { type: 'TRANSFER_LABEL_STOCK'; payload: { labelTypeId: string; fromLocationId: string; toLocationId: string; quantityLabels?: number; rolls?: number; notes?: string } }
+  | { type: 'ADJUST_LABEL_STOCK'; payload: { labelTypeId: string; locationId: string; mode: 'onsite_usage' | 'manual_adjustment'; quantityDelta: number; rollsDelta?: number; notes?: string } }
+  | { type: 'RECONCILE_LABEL_STOCK'; payload: { labelTypeId: string; locationId: string; physicalCountLabels: number; notes?: string; applyRecalculatedWaste?: boolean; wasteModeToApply?: LabelWasteMode; wasteValueToApply?: number } };
 
 
 export type ModalType =

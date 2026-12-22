@@ -23,6 +23,11 @@ export const TABLE_NAMES = [
   'locations',
   'movement_orders',
   'butcher_orders',
+  'label_types',
+  'label_processor_configs',
+  'label_defaults',
+  'label_balances',
+  'label_transactions',
   'history',
   'app_config',
   'pwa_devices',
@@ -290,7 +295,81 @@ export function createTestDatabase(dbPath: string = ':memory:'): Database.Databa
       reviewIgnoredFields TEXT,
       tagIds TEXT,
       auditClosed INTEGER DEFAULT 0,
-      auditClosedAt TEXT
+      auditClosedAt TEXT,
+      useCustomLabels INTEGER DEFAULT 0,
+      labelTypeId TEXT,
+      labelPackagesCount INTEGER,
+      labelWasteCount INTEGER,
+      labelTotalDeducted INTEGER
+    );
+
+    CREATE TABLE IF NOT EXISTS label_types (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      rollSize INTEGER NOT NULL DEFAULT 1000,
+      supplier TEXT,
+      sku TEXT,
+      color TEXT,
+      notes TEXT,
+      globalLowStockThreshold INTEGER,
+      globalRestockListId TEXT,
+      homeLowStockThreshold INTEGER,
+      homeRestockListId TEXT,
+      autoRemoveFromList INTEGER DEFAULT 1,
+      isArchived INTEGER DEFAULT 0,
+      createdAt TEXT,
+      updatedAt TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS label_processor_configs (
+      id TEXT PRIMARY KEY,
+      labelTypeId TEXT NOT NULL,
+      locationId TEXT NOT NULL,
+      wasteMode TEXT NOT NULL DEFAULT 'percentage',
+      wasteValue REAL NOT NULL DEFAULT 0,
+      lowStockThreshold INTEGER,
+      restockListId TEXT,
+      autoRemoveFromList INTEGER DEFAULT 1,
+      notes TEXT,
+      updatedAt TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS label_defaults (
+      id TEXT PRIMARY KEY,
+      locationId TEXT NOT NULL,
+      speciesId TEXT,
+      useCustomLabels INTEGER NOT NULL DEFAULT 1,
+      labelTypeId TEXT,
+      updatedAt TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS label_balances (
+      id TEXT PRIMARY KEY,
+      labelTypeId TEXT NOT NULL,
+      locationId TEXT NOT NULL,
+      quantityLabels INTEGER NOT NULL DEFAULT 0,
+      lastReconciledAt TEXT,
+      updatedAt TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS label_transactions (
+      id TEXT PRIMARY KEY,
+      labelTypeId TEXT NOT NULL,
+      locationId TEXT NOT NULL,
+      counterpartyLocationId TEXT,
+      type TEXT NOT NULL,
+      quantityDelta INTEGER NOT NULL,
+      rollsDelta REAL,
+      rollSizeSnapshot INTEGER NOT NULL DEFAULT 1000,
+      orderId TEXT,
+      packageCount INTEGER,
+      wasteCount INTEGER,
+      wasteMode TEXT,
+      wasteValue REAL,
+      balanceAfter INTEGER NOT NULL DEFAULT 0,
+      notes TEXT,
+      createdBy TEXT,
+      createdAt TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS history (

@@ -9,6 +9,14 @@ import { SearchableProductSelect } from './OffSiteStorageView';
 import { ManagementForms } from '../components/ManagementForms';
 import { ButcherSpreadsheetView, ButcherSpreadsheetOrderSelectionRequest } from './ButcherSpreadsheetView';
 import { ManualButcherEntryModal, ManualCutItem } from '../components/ManualButcherEntryModal';
+import { ButcherLabelsWorkspace } from '../components/ButcherLabelsWorkspace';
+import {
+  calculateOrderLabelUsage,
+  findProcessorConfig,
+  formatLabelCount,
+  getBalanceQuantity,
+  resolveDefaultLabelForOrder,
+} from '../utils/labelInventory';
 import {
   computeOrderStats,
   DEFAULT_ANOMALY_SENSITIVITY,
@@ -442,7 +450,7 @@ const PalletCreatableSelect = ({
 };
 
 
-export type ButcherSubTab = 'orders' | 'spreadsheet' | 'import' | 'reports' | 'review';
+export type ButcherSubTab = 'orders' | 'spreadsheet' | 'import' | 'reports' | 'review' | 'labels';
 
 export const ButcherRecordsView = ({
   state,
@@ -454,6 +462,7 @@ export const ButcherRecordsView = ({
   filterPanelContainer = null,
   onActiveFilterCountChange,
   initialReportType = 'yields',
+  onOpenLabelSettings,
 }: {
   state: any;
   dispatch: any;
@@ -464,6 +473,7 @@ export const ButcherRecordsView = ({
   filterPanelContainer?: HTMLElement | null;
   onActiveFilterCountChange?: (count: number) => void;
   initialReportType?: ButcherReportTypeId;
+  onOpenLabelSettings?: () => void;
 }) => {
   const [uncontrolledActiveTab, setUncontrolledActiveTab] = useState<ButcherSubTab>('orders');
   const activeTab = controlledActiveTab ?? uncontrolledActiveTab;
@@ -582,6 +592,8 @@ export const ButcherRecordsView = ({
     documents: ButcherOrderDocument[];
     butcherFee: string;
     tagIds: string[];
+    useCustomLabels: boolean;
+    labelTypeId: string;
   }>({
     orderNumber: '',
     species: '',
@@ -599,12 +611,56 @@ export const ButcherRecordsView = ({
     targetPallet: '',
     documents: [],
     butcherFee: '',
-    tagIds: []
+    tagIds: [],
+    useCustomLabels: false,
+    labelTypeId: '',
   });
+  const [labelManuallyEdited, setLabelManuallyEdited] = useState(false);
 
   // Target order for receiving additional cuts into existing log
   const [targetOrderId, setTargetOrderId] = useState<string | null>(null);
   const [fileInputKey, setFileInputKey] = useState(0);
+
+  const activeLabelTypes = useMemo(
+    () => (state.labelTypes || []).filter((lt: any) => !lt.isArchived),
+    [state.labelTypes],
+  );
+  const labelTypesById = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const lt of state.labelTypes || []) map.set(lt.id, lt);
+    return map;
+  }, [state.labelTypes]);
+
+  // Auto-apply Butcher x Species default label rule on new order intake unless user manually overrode
+  useEffect(() => {
+    if (targetOrderId || labelManuallyEdited) return;
+    if (!importForm.locationId) return;
+    const resolved = resolveDefaultLabelForOrder({
+      locationId: importForm.locationId,
+      speciesName: importForm.species,
+      labelDefaults: state.labelDefaults || [],
+      labelTypes: state.labelTypes || [],
+      speciesPrimals: state.speciesPrimals || [],
+    });
+    setImportForm((prev) => {
+      const nextUse = resolved.useCustomLabels;
+      const nextId = resolved.labelTypeId || '';
+      if (prev.useCustomLabels === nextUse && prev.labelTypeId === nextId) return prev;
+      return {
+        ...prev,
+        useCustomLabels: nextUse,
+        labelTypeId: nextId,
+      };
+    });
+  }, [
+    targetOrderId,
+    labelManuallyEdited,
+    importForm.locationId,
+    importForm.species,
+    state.labelDefaults,
+    state.labelTypes,
+    state.speciesPrimals,
+  ]);
 
   // Import mapping wizard states
   const [pendingImport, setPendingImport] = useState<{order: ButcherOrder, records: ButcherRecord[]} | null>(null);
@@ -1178,8 +1234,11 @@ export const ButcherRecordsView = ({
       targetPallet: '',
       documents: order.documents || [],
       butcherFee: order.butcherFee ? String(order.butcherFee) : '',
-      tagIds: Array.isArray(order.tagIds) ? [...order.tagIds] : []
+      tagIds: Array.isArray(order.tagIds) ? [...order.tagIds] : [],
+      useCustomLabels: Boolean(order.useCustomLabels),
+      labelTypeId: order.labelTypeId || '',
     });
+    setLabelManuallyEdited(true);
     setActiveTab('import');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -1228,7 +1287,9 @@ export const ButcherRecordsView = ({
       createdAt: existingTargetOrder ? existingTargetOrder.createdAt : Date.now(),
       documents: importForm.documents || [],
       butcherFee: parseFloat(importForm.butcherFee) || 0,
-      tagIds: importForm.tagIds || []
+      tagIds: importForm.tagIds || [],
+      useCustomLabels: Boolean(importForm.useCustomLabels && importForm.labelTypeId),
+      labelTypeId: importForm.useCustomLabels && importForm.labelTypeId ? importForm.labelTypeId : undefined,
     };
 
     // If starting order without CSV (e.g. at animal drop-off)
@@ -1336,8 +1397,11 @@ export const ButcherRecordsView = ({
       targetPallet: '',
       documents: [],
       butcherFee: '',
-      tagIds: []
+      tagIds: [],
+      useCustomLabels: false,
+      labelTypeId: '',
     });
+    setLabelManuallyEdited(false);
     setActiveTab('orders');
   };
 
@@ -2793,6 +2857,23 @@ export const ButcherRecordsView = ({
                                 Pending Cuts (Drop-Off)
                               </span>
                             )}
+                            {order.useCustomLabels && order.labelTypeId && (() => {
+                              const lt = labelTypesById.get(order.labelTypeId);
+                              return (
+                                <span
+                                  className="inline-flex items-center gap-1.5 text-xs text-cyan-300 font-medium"
+                                  title="Custom pre-printed labels deducted from processor stock"
+                                >
+                                  <TagIcon size={12} className="shrink-0" />
+                                  <span>{lt?.name || 'Custom Label'}</span>
+                                  {typeof order.labelTotalDeducted === 'number' && order.labelTotalDeducted > 0 && (
+                                    <span className="text-cool-gray-400 font-mono tabular-nums">
+                                      · {formatLabelCount(order.labelTotalDeducted)} labels ({order.labelPackagesCount || 0} + {order.labelWasteCount || 0} waste)
+                                    </span>
+                                  )}
+                                </span>
+                              );
+                            })()}
                             {order.auditClosed && (
                               <button
                                 type="button"
@@ -3523,6 +3604,14 @@ export const ButcherRecordsView = ({
           </div>
         )}
 
+        {activeTab === 'labels' && (
+          <ButcherLabelsWorkspace
+            state={state}
+            dispatch={dispatch}
+            onOpenLabelSettings={onOpenLabelSettings}
+          />
+        )}
+
         {activeTab === 'import' && (
           <div className="bg-cool-gray-800 border border-cool-gray-700 rounded-2xl p-4 sm:p-6">
             {unmappedCuts.length > 0 && (
@@ -3668,8 +3757,11 @@ export const ButcherRecordsView = ({
                         targetPallet: '',
                         documents: [],
                         butcherFee: '',
-                        tagIds: []
+                        tagIds: [],
+                        useCustomLabels: false,
+                        labelTypeId: '',
                       });
+                      setLabelManuallyEdited(false);
                     }}
                     className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 cursor-pointer ${
                       !targetOrderId 
@@ -3971,6 +4063,100 @@ export const ButcherRecordsView = ({
                       ))}
                     </select>
                   </div>
+
+                  {/* Custom Pre-Printed Labels Selector & Live Deduction Preview */}
+                  {activeLabelTypes.length > 0 && (
+                    <div className="bg-cool-gray-900/60 p-4 rounded-xl border border-cool-gray-700 space-y-3">
+                      <label className="flex items-start gap-3 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          className="mt-0.5 w-4 h-4 rounded border-cool-gray-600 text-cyan-500 focus:ring-cyan-500 bg-cool-gray-800"
+                          checked={importForm.useCustomLabels}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setLabelManuallyEdited(true);
+                            setImportForm((prev) => ({
+                              ...prev,
+                              useCustomLabels: checked,
+                              labelTypeId:
+                                checked && !prev.labelTypeId
+                                  ? activeLabelTypes[0]?.id || ''
+                                  : prev.labelTypeId,
+                            }));
+                          }}
+                        />
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-white flex items-center gap-1.5">
+                            <TagIcon size={13} className="text-cyan-400" />
+                            Use Custom Pre-Printed Labels for this Order
+                          </p>
+                          <p className="text-[11px] text-cool-gray-400 mt-0.5">
+                            Automatically deducts package labels plus processor wastage from the butcher's on-site stock.
+                          </p>
+                        </div>
+                      </label>
+
+                      {importForm.useCustomLabels && (
+                        <div className="space-y-2.5 pt-2 border-t border-cool-gray-800">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-cool-gray-300 mb-1">
+                              Label Type
+                            </label>
+                            <select
+                              value={importForm.labelTypeId}
+                              onChange={(e) => {
+                                setLabelManuallyEdited(true);
+                                setImportForm((prev) => ({ ...prev, labelTypeId: e.target.value }));
+                              }}
+                              className="w-full bg-cool-gray-900 border border-cool-gray-700 rounded-lg px-3 py-2 text-xs text-white focus:ring-1 focus:ring-cyan-500 outline-none"
+                            >
+                              <option value="">Select label type...</option>
+                              {activeLabelTypes.map((lt: any) => (
+                                <option key={lt.id} value={lt.id}>
+                                  {lt.name} ({formatLabelCount(lt.rollSize)} / roll)
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          {importForm.labelTypeId && importForm.locationId && (() => {
+                            const pkgCount = parsedRecords.length;
+                            const cfg = findProcessorConfig(
+                              state.labelProcessorConfigs,
+                              importForm.labelTypeId,
+                              importForm.locationId,
+                            );
+                            const usage = calculateOrderLabelUsage({
+                              packageCount: pkgCount,
+                              config: cfg,
+                            });
+                            const curBal = getBalanceQuantity(
+                              state.labelBalances,
+                              importForm.labelTypeId,
+                              importForm.locationId,
+                            );
+                            const remaining = Math.max(0, curBal - usage.totalDeducted);
+                            return (
+                              <div className="bg-cool-gray-950/70 border border-cool-gray-800 rounded-lg px-3 py-2 text-[11px] text-cool-gray-300 space-y-1 font-mono tabular-nums">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-cool-gray-400">Estimated Deduction:</span>
+                                  <span className="text-cyan-300 font-semibold">
+                                    {usage.packageCount} pkgs + {usage.wasteCount} waste = {formatLabelCount(usage.totalDeducted)} labels
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between">
+                                  <span className="text-cool-gray-400">Butcher Stock Preview:</span>
+                                  <span className={remaining <= 0 ? 'text-amber-300' : 'text-cool-gray-200'}>
+                                    {formatLabelCount(curBal)} → {formatLabelCount(remaining)} labels
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })()}
+                        </div>
+                      )}
+                    </div>
+                  )}
                   
                   <div className="bg-cool-gray-900/50 p-4 rounded-xl border border-cool-gray-700">
                     <label className="flex items-start gap-3 cursor-pointer">
@@ -6353,6 +6539,54 @@ export const ButcherRecordsView = ({
                     </div>
                   )}
                 </div>
+
+                {/* Custom Labels Edit Block */}
+                {activeLabelTypes.length > 0 && (
+                  <div className="border-t border-cool-gray-750 pt-4 space-y-2.5">
+                    <label className="flex items-center gap-2.5 cursor-pointer text-xs text-cool-gray-200 font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(editingOrder.useCustomLabels)}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setEditingOrder({
+                            ...editingOrder,
+                            useCustomLabels: checked,
+                            labelTypeId:
+                              checked && !editingOrder.labelTypeId
+                                ? activeLabelTypes[0]?.id
+                                : editingOrder.labelTypeId,
+                          });
+                        }}
+                        className="rounded border-cool-gray-600 bg-cool-gray-900 text-cyan-500 focus:ring-cyan-500"
+                      />
+                      <TagIcon size={13} className="text-cyan-400" />
+                      <span>Use Custom Pre-Printed Labels on this Order</span>
+                    </label>
+                    {editingOrder.useCustomLabels && (
+                      <select
+                        value={editingOrder.labelTypeId || ''}
+                        onChange={(e) =>
+                          setEditingOrder({
+                            ...editingOrder,
+                            labelTypeId: e.target.value || undefined,
+                          })
+                        }
+                        className="w-full bg-cool-gray-900 border border-cool-gray-700 rounded-lg px-3 py-2 text-xs text-white focus:ring-2 focus:ring-cyan-500 outline-none"
+                      >
+                        <option value="">Select label type...</option>
+                        {activeLabelTypes.map((lt: any) => (
+                          <option key={lt.id} value={lt.id}>
+                            {lt.name} ({formatLabelCount(lt.rollSize)} / roll)
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <p className="text-[11px] text-cool-gray-400">
+                      Saving will automatically reconcile label stock and update the Audit Ledger for this order.
+                    </p>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-4 gap-4 border-t border-cool-gray-750 pt-4">
                   <div>

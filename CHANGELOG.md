@@ -1,3 +1,74 @@
+### [2.90.1] - 2026-12-22
+
+### Fixed
+- **Label Roll & Quantity Input Validation (`components/ButcherLabelsWorkspace.tsx`, `components/LabelSettingsPanel.tsx`)**:
+  - Fixed an HTML5 `<input type="number">` constraint bug where pairing `min="0.01"` with `step="0.5"` / `"0.25"` / `"1"` anchored the browser's step base to `.01` (e.g., rejecting `10` rolls with `"The two nearest valid values are 9.51 and 10.01"`).
+  - Updated Receive, Transfer, On-Site Usage / Manual Adjustment, and Physical Reconcile modals to use `step="any"` + `inputMode="decimal"` for Rolls and `min="1"` + `step="1"` + `inputMode="numeric"` for Labels, and enabled `max-h-[90vh] overflow-y-auto` for smoother mobile keyboard scrolling.
+  - Updated Label Settings low-stock threshold inputs (`step={1}`) and waste percentage input (`step="any"`) so arbitrary whole thresholds and decimal percentages save without browser step-mismatch errors.
+- **Automated Regression Coverage (`tests/label-inventory.test.ts`)**:
+  - Added a regression test ensuring label quantity and threshold inputs never combine fractional `min` offsets with incompatible fixed `step` values.
+
+### Files Modified
+- `/components/ButcherLabelsWorkspace.tsx`
+- `/components/LabelSettingsPanel.tsx`
+- `/tests/label-inventory.test.ts`
+- `/version.ts`
+- `/package.json`
+- `/config.yaml`
+- `/config.json`
+- `/CHANGELOG.md`
+
+---
+
+### [2.90.0] - 2026-12-22
+
+### Added
+- **Butcher Label Tracking & Pre-Printed Roll Inventory (`types.ts`, `utils/labelInventory.ts`, `utils/labelReducer.ts`, `server.ts`, `hooks/useInventory.ts`)**:
+  - Added 5 relational SQLite tables (`label_types`, `label_processor_configs`, `label_defaults`, `label_balances`, `label_transactions`) plus non-destructive `ALTER TABLE` columns on `butcher_orders` (`useCustomLabels`, `labelTypeId`, `labelPackagesCount`, `labelWasteCount`, `labelTotalDeducted`) integrated across all 30-table `.db`, `.json`, and `.zip` backup, preview, dependency-checking, and selective restore pipelines.
+  - Modeled pre-printed label rolls with roll sizes, Home Base and per-processor stock tracking, automatic Butcher × Species default label resolution (with butcher-wide fallback), and configurable per-processor wastage rules (`percentage` of packages or `fixed` count per order).
+  - Implemented idempotent automatic butcher order label deductions across order intake, cut updates, label edits, and order deletions, alongside physical **Reconcile / Zero Out** with period-bounded wastage back-calculation (suggesting both `%` and `fixed/order` rates with opt-in rule updates).
+  - Added full-history chronological **Audit Ledger** (`label_transactions`) recording running `balanceAfter`, operator attribution, order references, and verbatim comments/notes, plus first-class **On-Site Processing Usage** (`onsite_usage`) with quick reason presets and **Manual Adjustments** (`manual_adjustment`).
+- **Dedicated Butcher Labels Tab & Label Settings (`components/ButcherLabelsWorkspace.tsx`, `components/LabelSettingsPanel.tsx`, `views/ButcherRecordsView.tsx`, `components/ManualButcherEntryModal.tsx`, `views/LibraryView.tsx`, `utils/libraryNavigation.ts`, `App.tsx`)**:
+  - Added a dedicated **Labels** sub-tab inside Butcher Records featuring a **Stock Overview** (KPI summary strip, multi-filter search, per-label Home Base & processor roll/label balances, Receive, Transfer, On-Site Usage/Adjust, Reconcile/Zero Out, and 1-click Audit drill-down) and a full-history **Audit Ledger** (filterable by location, label type, event type, date range, and notes/order search with inline summary bar).
+  - Added a dedicated **Label Settings** tab under Catalog & Settings → Operations for managing label types, butcher × species defaults, processor wastage/restock rules, and Notification Center alert settings (`butcher_label_alert_settings`).
+  - Integrated auto-defaulted Custom Label selection and live deduction previews into CSV Order Intake, Manual Butcher Entry, Order Edit modal, and Butcher Order cards.
+- **Low-Stock Alerts & Custom List Triggers (`server.ts`, `views/LibraryView.tsx`, `utils/notifications.ts`)**:
+  - Added edge-triggered Notification Center alerts (`label_low_stock_alert`) for Global, Home Base, and Per-Processor low-stock breaches plus optional Daily Digest inclusion.
+  - Added optional automatic Custom List restock triggers (`itemKind: 'label'`) with live label/roll status display in Custom Lists and optional auto-removal once replenished above threshold.
+- **Automated Tests (`tests/label-inventory.test.ts`)**:
+  - Added comprehensive Vitest coverage for label CRUD/safe archival, roll receipts, transfers, on-site usage with notes, Butcher × Species default resolution, order deduction/reconciliation/reversals, period-bounded wastage back-calculation, Custom List syncing, edge-triggered alert & digest formatting, and 30-table SQLite backup/restore roundtrip.
+
+### Changed
+- **Backup & Restore Selective Matrix (`views/DataImportView.tsx`, `APP_CONTEXT.md`)**:
+  - Updated the selective restore comparison matrix, On-Site preset, and system architecture reference to include all 30 database tables.
+
+### Files Modified
+- `/types.ts`
+- `/utils/labelInventory.ts`
+- `/utils/labelReducer.ts`
+- `/utils/notifications.ts`
+- `/utils/libraryNavigation.ts`
+- `/utils/appConfigPermissions.ts`
+- `/hooks/useInventory.ts`
+- `/server.ts`
+- `/components/LabelSettingsPanel.tsx`
+- `/components/ButcherLabelsWorkspace.tsx`
+- `/components/ManualButcherEntryModal.tsx`
+- `/views/ButcherRecordsView.tsx`
+- `/views/LibraryView.tsx`
+- `/views/DataImportView.tsx`
+- `/App.tsx`
+- `/tests/label-inventory.test.ts`
+- `/tests/test-harness.ts`
+- `/tests/library-settings-redesign.test.ts`
+- `/tests/user-auth-and-admin.test.ts`
+- `/APP_CONTEXT.md`
+- `/version.ts`
+- `/package.json`
+- `/config.yaml`
+- `/config.json`
+- `/CHANGELOG.md`
+
 ### [2.89.1] - 2026-11-21
 
 ### Fixed

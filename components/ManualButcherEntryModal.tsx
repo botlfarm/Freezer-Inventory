@@ -8,6 +8,12 @@ import {
 import { InventoryState, Action, ButcherOrder, OffSiteEntry, Product, Tag } from '../types';
 import { SearchableProductSelect } from './SearchableProductSelect';
 import { getAllManagedSpeciesNames } from '../utils/speciesPrimals';
+import {
+  calculateOrderLabelUsage,
+  findProcessorConfig,
+  formatLabelCount,
+  resolveDefaultLabelForOrder,
+} from '../utils/labelInventory';
 
 export interface ManualCutItem {
   id: string;
@@ -75,6 +81,35 @@ export const ManualButcherEntryModal: React.FC<ManualButcherEntryModalProps> = (
   const [newOrderNumber, setNewOrderNumber] = useState('');
   const [newOrderSpecies, setNewOrderSpecies] = useState(() => managedSpeciesOptions[0] || 'Beef');
   const [newOrderLocationId, setNewOrderLocationId] = useState('');
+  const [newOrderUseCustomLabels, setNewOrderUseCustomLabels] = useState(false);
+  const [newOrderLabelTypeId, setNewOrderLabelTypeId] = useState('');
+  const [manualLabelOverride, setManualLabelOverride] = useState(false);
+
+  const activeLabelTypes = useMemo(
+    () => (state.labelTypes || []).filter((lt) => !lt.isArchived),
+    [state.labelTypes],
+  );
+
+  useEffect(() => {
+    if (targetOrderId !== '__NEW__' || manualLabelOverride || !newOrderLocationId) return;
+    const resolved = resolveDefaultLabelForOrder({
+      locationId: newOrderLocationId,
+      speciesName: newOrderSpecies,
+      labelDefaults: state.labelDefaults || [],
+      labelTypes: state.labelTypes || [],
+      speciesPrimals: state.speciesPrimals || [],
+    });
+    setNewOrderUseCustomLabels(resolved.useCustomLabels);
+    setNewOrderLabelTypeId(resolved.labelTypeId || '');
+  }, [
+    targetOrderId,
+    manualLabelOverride,
+    newOrderLocationId,
+    newOrderSpecies,
+    state.labelDefaults,
+    state.labelTypes,
+    state.speciesPrimals,
+  ]);
 
   // Find currently selected order object
   const selectedOrder = useMemo(() => {
@@ -542,7 +577,9 @@ export const ManualButcherEntryModal: React.FC<ManualButcherEntryModalProps> = (
         hotWeight: 0,
         coldWeight: 0,
         targetLocation: targetLocationId || newOrderLocationId || undefined,
-        targetPallet: targetPallet.trim() || undefined
+        targetPallet: targetPallet.trim() || undefined,
+        useCustomLabels: Boolean(newOrderUseCustomLabels && newOrderLabelTypeId),
+        labelTypeId: newOrderUseCustomLabels && newOrderLabelTypeId ? newOrderLabelTypeId : undefined,
       };
     } else {
       if (!selectedOrder) {
@@ -689,33 +726,96 @@ export const ManualButcherEntryModal: React.FC<ManualButcherEntryModalProps> = (
               </div>
 
               {targetOrderId === '__NEW__' ? (
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-xs font-bold text-cool-gray-300 mb-1">New Order # *</label>
-                    <input
-                      type="text"
-                      placeholder="e.g. 1042"
-                      value={newOrderNumber}
-                      onChange={e => setNewOrderNumber(e.target.value)}
-                      className="w-full bg-cool-gray-950 border border-cool-gray-700 rounded-xl px-3 py-2 text-xs text-white focus:ring-1 focus:ring-cyan-500 outline-none"
-                    />
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-xs font-bold text-cool-gray-300 mb-1">New Order # *</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. 1042"
+                        value={newOrderNumber}
+                        onChange={e => setNewOrderNumber(e.target.value)}
+                        className="w-full bg-cool-gray-950 border border-cool-gray-700 rounded-xl px-3 py-2 text-xs text-white focus:ring-1 focus:ring-cyan-500 outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-cool-gray-300 mb-1">Species</label>
+                      <input
+                        type="text"
+                        list="manual-entry-species-list"
+                        placeholder="e.g. Beef, Pork"
+                        value={newOrderSpecies}
+                        onChange={e => setNewOrderSpecies(e.target.value)}
+                        className="w-full bg-cool-gray-950 border border-cool-gray-700 rounded-xl px-3 py-2 text-xs text-white focus:ring-1 focus:ring-cyan-500 outline-none"
+                      />
+                      <datalist id="manual-entry-species-list">
+                        {managedSpeciesOptions.map(sp => (
+                          <option key={sp} value={sp} />
+                        ))}
+                      </datalist>
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-bold text-cool-gray-300 mb-1">Species</label>
-                    <input
-                      type="text"
-                      list="manual-entry-species-list"
-                      placeholder="e.g. Beef, Pork"
-                      value={newOrderSpecies}
-                      onChange={e => setNewOrderSpecies(e.target.value)}
-                      className="w-full bg-cool-gray-950 border border-cool-gray-700 rounded-xl px-3 py-2 text-xs text-white focus:ring-1 focus:ring-cyan-500 outline-none"
-                    />
-                    <datalist id="manual-entry-species-list">
-                      {managedSpeciesOptions.map(sp => (
-                        <option key={sp} value={sp} />
-                      ))}
-                    </datalist>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-end">
+                    <div>
+                      <label className="block text-xs font-bold text-cool-gray-300 mb-1">Butcher / Processor</label>
+                      <select
+                        value={newOrderLocationId}
+                        onChange={e => setNewOrderLocationId(e.target.value)}
+                        className="w-full bg-cool-gray-950 border border-cool-gray-700 rounded-xl px-3 py-2 text-xs text-white focus:ring-1 focus:ring-cyan-500 outline-none"
+                      >
+                        <option value="">-- Select Processor --</option>
+                        {locations.filter(l => !l.isHome).map(loc => (
+                          <option key={loc.id} value={loc.id}>{loc.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                    {activeLabelTypes.length > 0 && (
+                      <div className="space-y-1.5">
+                        <label className="flex items-center gap-2 text-xs font-bold text-cool-gray-200 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={newOrderUseCustomLabels}
+                            onChange={e => {
+                              setManualLabelOverride(true);
+                              const checked = e.target.checked;
+                              setNewOrderUseCustomLabels(checked);
+                              if (checked && !newOrderLabelTypeId) {
+                                setNewOrderLabelTypeId(activeLabelTypes[0]?.id || '');
+                              }
+                            }}
+                            className="rounded bg-cool-gray-950 border-cool-gray-700 text-cyan-500 focus:ring-cyan-500"
+                          />
+                          <span>Use Custom Labels</span>
+                        </label>
+                        {newOrderUseCustomLabels && (
+                          <select
+                            value={newOrderLabelTypeId}
+                            onChange={e => {
+                              setManualLabelOverride(true);
+                              setNewOrderLabelTypeId(e.target.value);
+                            }}
+                            className="w-full bg-cool-gray-950 border border-cool-gray-700 rounded-xl px-2.5 py-1.5 text-xs text-white focus:ring-1 focus:ring-cyan-500 outline-none"
+                          >
+                            <option value="">Select label...</option>
+                            {activeLabelTypes.map(lt => (
+                              <option key={lt.id} value={lt.id}>
+                                {lt.name} ({formatLabelCount(lt.rollSize)}/roll)
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                    )}
                   </div>
+                  {newOrderUseCustomLabels && newOrderLabelTypeId && newOrderLocationId && (() => {
+                    const cfg = findProcessorConfig(state.labelProcessorConfigs, newOrderLabelTypeId, newOrderLocationId);
+                    const est = calculateOrderLabelUsage({ packageCount: queuedItems.length || 1, config: cfg });
+                    return (
+                      <div className="text-[11px] text-cyan-300 font-mono tabular-nums">
+                        Est. label deduction: {est.packageCount} pkg{est.packageCount === 1 ? '' : 's'} + {est.wasteCount} waste = {formatLabelCount(est.totalDeducted)} labels
+                      </div>
+                    );
+                  })()}
                 </div>
               ) : (
                 <div className="flex items-center gap-3 pt-4 sm:pt-0">

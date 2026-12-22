@@ -17,14 +17,14 @@ import {
 import { createTestDatabase } from './test-harness';
 
 describe('Catalog & Settings Navigation Structure', () => {
-  it('defines the three logical navigation groups in order with all 15 sections', () => {
+  it('defines the three logical navigation groups in order with all 16 sections', () => {
     expect(LIBRARY_GROUPS.map((g) => g.id)).toEqual(['catalog', 'operations', 'admin']);
     expect(LIBRARY_GROUPS.map((g) => g.label)).toEqual([
       'Catalog',
       'Operations',
       'System & Admin',
     ]);
-    expect(LIBRARY_SECTIONS).toHaveLength(15);
+    expect(LIBRARY_SECTIONS).toHaveLength(16);
   });
 
   it('normalizes legacy and alias hash routes accurately', () => {
@@ -52,6 +52,7 @@ describe('Catalog & Settings Navigation Structure', () => {
     expect(isSectionAdminOnly('photos')).toBe(false);
     expect(isSectionAdminOnly('offsite_settings')).toBe(false);
     expect(isSectionAdminOnly('butcher_settings')).toBe(false);
+    expect(isSectionAdminOnly('label_settings')).toBe(false);
     expect(isSectionAdminOnly('voice_dictionary')).toBe(false);
 
     // Admin-only sections (including legacy pwa alias and Notifications)
@@ -68,7 +69,7 @@ describe('Catalog & Settings Navigation Structure', () => {
     expect(gatedGroups.find((g) => g.group.id === 'catalog')?.sections).toHaveLength(8);
     expect(
       gatedGroups.find((g) => g.group.id === 'operations')?.sections.map((s) => s.id),
-    ).toEqual(['offsite_settings', 'butcher_settings', 'voice_dictionary']);
+    ).toEqual(['offsite_settings', 'butcher_settings', 'label_settings', 'voice_dictionary']);
 
     const adminGroups = getVisibleLibraryGroups(false);
     expect(adminGroups.map((g) => g.group.id)).toEqual(['catalog', 'operations', 'admin']);
@@ -84,6 +85,7 @@ describe('Catalog & Settings Navigation Structure', () => {
     expect(getLibrarySectionMeta('species_primals').label).toBe('Species & Primals');
     expect(getLibrarySectionMeta('offsite_settings').label).toBe('Off-Site Settings');
     expect(getLibrarySectionMeta('butcher_settings').label).toBe('Butcher Settings');
+    expect(getLibrarySectionMeta('label_settings').label).toBe('Label Settings');
     expect(getLibrarySectionMeta('pwa').id).toBe('users_devices');
     expect(getLibrarySectionMeta('unknown').id).toBe('products');
   });

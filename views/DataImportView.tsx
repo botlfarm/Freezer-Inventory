@@ -1964,7 +1964,7 @@ export function DataImportView({
                       <button
                         type="button"
                         onClick={() => {
-                          const onSiteOnly = ['freezers', 'containers', 'container_templates', 'products', 'categories', 'species_primals', 'meat_cuts', 'custom_lists', 'tags', 'butcher_orders', 'notification_channels', 'notification_settings', 'notification_logs', 'app_config', 'history', 'pwa_devices', 'undo_sql_journal', 'voice_dictionary', 'app_users', 'user_sessions'];
+                          const onSiteOnly = ['freezers', 'containers', 'container_templates', 'products', 'categories', 'species_primals', 'meat_cuts', 'custom_lists', 'tags', 'butcher_orders', 'label_types', 'label_processor_configs', 'label_defaults', 'label_balances', 'label_transactions', 'notification_channels', 'notification_settings', 'notification_logs', 'app_config', 'history', 'pwa_devices', 'undo_sql_journal', 'voice_dictionary', 'app_users', 'user_sessions'];
                           selectAllTables(onSiteOnly);
                         }}
                         className="px-2.5 py-1 text-[11px] font-bold bg-cool-gray-850 hover:bg-cool-gray-800 text-indigo-300 rounded-lg border border-cool-gray-750 transition cursor-pointer"
@@ -2014,6 +2014,11 @@ export function DataImportView({
                             { name: 'off_site_entries', label: 'Off-Site Cold Storage Manifest', category: 'offsite', description: 'Detailed cold storage inventory records, serials, and weights' },
                             { name: 'movement_orders', label: 'Transfer & Movement Orders', category: 'offsite', description: 'Freight transfers, intake scans, and staging movement orders' },
                             { name: 'butcher_orders', label: 'Butcher Processing Orders', category: 'inventory', description: 'Incoming harvest lots, hanging weights, and butcher yields' },
+                            { name: 'label_types', label: 'Pre-Printed Label Types', category: 'catalog', description: 'Pre-printed label roll definitions, roll sizes, and global/home low-stock thresholds' },
+                            { name: 'label_processor_configs', label: 'Processor Label Wastage & Rules', category: 'inventory', description: 'Per-processor wastage modes (% or fixed/order) and on-site restock list triggers' },
+                            { name: 'label_defaults', label: 'Butcher & Species Label Defaults', category: 'catalog', description: 'Automatic default label rules mapped by butcher location and species' },
+                            { name: 'label_balances', label: 'Label Stock Balances', category: 'inventory', description: 'Current label quantities on hand at Home Base and processor facilities' },
+                            { name: 'label_transactions', label: 'Label Audit Ledger', category: 'inventory', description: 'Full chronological ledger of label receipts, transfers, butcher deductions, on-site usage, and reconciliations' },
                             { name: 'custom_lists', label: 'Custom Shopping & Pick Lists', category: 'lists', description: 'Pick lists, shopping requisitions, and custom lists' },
                             { name: 'tags', label: 'Quality & Status Tags', category: 'lists', description: 'Custom tags, quality flags, and search labels' },
                             { name: 'app_config', label: 'System & Application Config', category: 'system', description: 'Application settings, preferences, and operational defaults' },

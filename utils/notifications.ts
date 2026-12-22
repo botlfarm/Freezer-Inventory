@@ -10,6 +10,7 @@ import {
   NotificationSettings,
   Product,
 } from '../types';
+import { formatLabelCount, getCustomListLabelDisplay } from './labelInventory';
 
 export const NOTIFICATION_CHANNEL_TYPE_META: Record<
   NotificationChannelType,
@@ -656,6 +657,26 @@ export function formatListItemsReport(
   text += `----------------------------------------\n`;
 
   itemsToNotify.forEach((item, index) => {
+    const labelDisplay = getCustomListLabelDisplay(item, state);
+    if (labelDisplay) {
+      const statusTag =
+        labelDisplay.status === 'out'
+          ? ' [OUT OF STOCK]'
+          : labelDisplay.status === 'low'
+            ? ' [LOW]'
+            : '';
+      const threshSuffix =
+        labelDisplay.thresholdLabels !== undefined
+          ? ` | Threshold: ${formatLabelCount(labelDisplay.thresholdLabels)}`
+          : '';
+      text += `${index + 1}. [Label] ${labelDisplay.title} (${labelDisplay.subtitle}) | Stock: ${formatLabelCount(labelDisplay.currentLabels)} (${labelDisplay.rollsText})${threshSuffix}${statusTag}\n`;
+      if (list.allowNotes && item.notes) {
+        text += `   Notes: ${item.notes}\n`;
+      }
+      text += `\n`;
+      return;
+    }
+
     const product = productsMap.get(item.productId);
     const prodName = product ? product.name : 'Unknown Product';
     const cat = product ? product.primaryCategory || 'Uncategorized' : 'N/A';

@@ -72,6 +72,16 @@ import {
   resolveEffectiveDailyDigestMode,
   resolveListChannelIdsForTrigger,
 } from './utils/notifications';
+import {
+  detectNewlyBreachedLabelAlerts,
+  formatLabelCount,
+  formatLabelLowStockDigestSection,
+  parseLabelAlertSettings,
+} from './utils/labelInventory';
+import {
+  applyLabelAction,
+  applyOrderLabelReconciliationHooks,
+} from './utils/labelReducer';
 import { APP_VERSION } from './version';
 import { ensurePublicIconsExist, pwaIconMiddleware, ICON_192_BUFFER, ICON_512_BUFFER, DEFAULT_ICON_SVG } from './publicIcons';
 import {
@@ -517,6 +527,11 @@ interface AppInventoryState {
   appConfig?: any[];
   pwaDevices?: any[];
   undoJournal?: any[];
+  labelTypes?: any[];
+  labelProcessorConfigs?: any[];
+  labelDefaults?: any[];
+  labelBalances?: any[];
+  labelTransactions?: any[];
 }
 
 /**
@@ -565,7 +580,12 @@ const defaultInitialState: AppInventoryState = {
   butcherOrders: [],
   tags: [],
   locations: [],
-  voiceDictionary: []
+  voiceDictionary: [],
+  labelTypes: [],
+  labelProcessorConfigs: [],
+  labelDefaults: [],
+  labelBalances: [],
+  labelTransactions: []
 };
 
 // Local Database storage
@@ -1400,7 +1420,7 @@ const TABLE_SCHEMAS: Record<string, {
     })
   },
   butcher_orders: {
-    columns: ['id', 'orderNumber', 'species', 'speciesId', 'animalCount', 'killDate', 'pickupDate', 'liveWeight', 'hotWeight', 'coldWeight', 'locationId', 'createdAt', 'birthDate', 'notes', 'documents', 'butcherFee', 'weightAnomalies', 'estimatedWeights', 'reviewIgnoredFields', 'tagIds', 'auditClosed', 'auditClosedAt'],
+    columns: ['id', 'orderNumber', 'species', 'speciesId', 'animalCount', 'killDate', 'pickupDate', 'liveWeight', 'hotWeight', 'coldWeight', 'locationId', 'createdAt', 'birthDate', 'notes', 'documents', 'butcherFee', 'weightAnomalies', 'estimatedWeights', 'reviewIgnoredFields', 'tagIds', 'auditClosed', 'auditClosedAt', 'useCustomLabels', 'labelTypeId', 'labelPackagesCount', 'labelWasteCount', 'labelTotalDeducted'],
     createSql: `CREATE TABLE IF NOT EXISTS butcher_orders (
       id TEXT PRIMARY KEY,
       orderNumber TEXT NOT NULL,
@@ -1423,7 +1443,12 @@ const TABLE_SCHEMAS: Record<string, {
       reviewIgnoredFields TEXT,
       tagIds TEXT,
       auditClosed INTEGER DEFAULT 0,
-      auditClosedAt TEXT
+      auditClosedAt TEXT,
+      useCustomLabels INTEGER DEFAULT 0,
+      labelTypeId TEXT,
+      labelPackagesCount INTEGER,
+      labelWasteCount INTEGER,
+      labelTotalDeducted INTEGER
     )`,
     fromDb: (row: any) => {
       let documents: any[] = [];
@@ -1443,6 +1468,7 @@ const TABLE_SCHEMAS: Record<string, {
       }
       const auditClosed = row.auditClosed === 1 || row.auditClosed === true ? true : undefined;
       const auditClosedAt = auditClosed && typeof row.auditClosedAt === 'string' && row.auditClosedAt.trim() ? row.auditClosedAt : undefined;
+      const useCustomLabels = row.useCustomLabels === 1 || row.useCustomLabels === true ? true : undefined;
       return {
         id: row.id,
         orderNumber: row.orderNumber,
@@ -1465,7 +1491,12 @@ const TABLE_SCHEMAS: Record<string, {
         reviewIgnoredFields,
         tagIds,
         auditClosed,
-        auditClosedAt
+        auditClosedAt,
+        useCustomLabels,
+        labelTypeId: row.labelTypeId || undefined,
+        labelPackagesCount: row.labelPackagesCount !== undefined && row.labelPackagesCount !== null ? Number(row.labelPackagesCount) : undefined,
+        labelWasteCount: row.labelWasteCount !== undefined && row.labelWasteCount !== null ? Number(row.labelWasteCount) : undefined,
+        labelTotalDeducted: row.labelTotalDeducted !== undefined && row.labelTotalDeducted !== null ? Number(row.labelTotalDeducted) : undefined
       };
     },
     toDb: (item: any) => ({
@@ -1490,7 +1521,12 @@ const TABLE_SCHEMAS: Record<string, {
       reviewIgnoredFields: Array.isArray(item.reviewIgnoredFields) && item.reviewIgnoredFields.length > 0 ? JSON.stringify(item.reviewIgnoredFields) : null,
       tagIds: Array.isArray(item.tagIds) && item.tagIds.length > 0 ? JSON.stringify(item.tagIds) : null,
       auditClosed: item.auditClosed ? 1 : 0,
-      auditClosedAt: item.auditClosed && typeof item.auditClosedAt === 'string' && item.auditClosedAt.trim() ? item.auditClosedAt : null
+      auditClosedAt: item.auditClosed && typeof item.auditClosedAt === 'string' && item.auditClosedAt.trim() ? item.auditClosedAt : null,
+      useCustomLabels: item.useCustomLabels ? 1 : 0,
+      labelTypeId: item.labelTypeId || null,
+      labelPackagesCount: item.labelPackagesCount !== undefined && item.labelPackagesCount !== null ? Math.round(Number(item.labelPackagesCount)) : null,
+      labelWasteCount: item.labelWasteCount !== undefined && item.labelWasteCount !== null ? Math.round(Number(item.labelWasteCount)) : null,
+      labelTotalDeducted: item.labelTotalDeducted !== undefined && item.labelTotalDeducted !== null ? Math.round(Number(item.labelTotalDeducted)) : null
     })
   },
   app_config: {
@@ -1650,6 +1686,240 @@ const TABLE_SCHEMAS: Record<string, {
       bundleItems: Array.isArray(item.bundleItems) && item.bundleItems.length > 0 ? JSON.stringify(item.bundleItems) : null,
       notes: item.notes || null,
       createdAt: item.createdAt || new Date().toISOString()
+    })
+  },
+  label_types: {
+    primaryKey: 'id',
+    createSql: `
+      CREATE TABLE IF NOT EXISTS label_types (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        rollSize INTEGER NOT NULL DEFAULT 1000,
+        supplier TEXT,
+        sku TEXT,
+        color TEXT,
+        notes TEXT,
+        globalLowStockThreshold INTEGER,
+        homeLowStockThreshold INTEGER,
+        restockListId TEXT,
+        homeRestockListId TEXT,
+        autoRemoveFromList INTEGER DEFAULT 1,
+        isArchived INTEGER DEFAULT 0,
+        createdAt TEXT,
+        updatedAt TEXT
+      )
+    `,
+    columns: [
+      'id', 'name', 'rollSize', 'supplier', 'sku', 'color', 'notes',
+      'globalLowStockThreshold', 'homeLowStockThreshold', 'restockListId',
+      'homeRestockListId', 'autoRemoveFromList', 'isArchived', 'createdAt', 'updatedAt'
+    ],
+    fromDb: (row: any) => ({
+      id: row.id,
+      name: row.name,
+      rollSize: Math.max(1, Math.round(Number(row.rollSize) || 1000)),
+      supplier: row.supplier || undefined,
+      sku: row.sku || undefined,
+      color: row.color || '#06b6d4',
+      notes: row.notes || undefined,
+      globalLowStockThreshold: row.globalLowStockThreshold !== undefined && row.globalLowStockThreshold !== null ? Number(row.globalLowStockThreshold) : undefined,
+      homeLowStockThreshold: row.homeLowStockThreshold !== undefined && row.homeLowStockThreshold !== null ? Number(row.homeLowStockThreshold) : undefined,
+      restockListId: row.restockListId || undefined,
+      homeRestockListId: row.homeRestockListId || undefined,
+      autoRemoveFromList: row.autoRemoveFromList === undefined || row.autoRemoveFromList === null ? true : Boolean(row.autoRemoveFromList),
+      isArchived: row.isArchived === 1 || row.isArchived === true,
+      createdAt: row.createdAt || undefined,
+      updatedAt: row.updatedAt || undefined
+    }),
+    toDb: (item: any) => ({
+      id: item.id,
+      name: String(item.name || '').trim(),
+      rollSize: Math.max(1, Math.round(Number(item.rollSize) || 1000)),
+      supplier: item.supplier || null,
+      sku: item.sku || null,
+      color: item.color || '#06b6d4',
+      notes: item.notes || null,
+      globalLowStockThreshold: item.globalLowStockThreshold !== undefined && item.globalLowStockThreshold !== null ? Math.round(Number(item.globalLowStockThreshold)) : null,
+      homeLowStockThreshold: item.homeLowStockThreshold !== undefined && item.homeLowStockThreshold !== null ? Math.round(Number(item.homeLowStockThreshold)) : null,
+      restockListId: item.restockListId || null,
+      homeRestockListId: item.homeRestockListId || null,
+      autoRemoveFromList: item.autoRemoveFromList === false || item.autoRemoveFromList === 0 ? 0 : 1,
+      isArchived: item.isArchived ? 1 : 0,
+      createdAt: item.createdAt || new Date().toISOString(),
+      updatedAt: item.updatedAt || new Date().toISOString()
+    })
+  },
+  label_processor_configs: {
+    primaryKey: 'id',
+    createSql: `
+      CREATE TABLE IF NOT EXISTS label_processor_configs (
+        id TEXT PRIMARY KEY,
+        labelTypeId TEXT NOT NULL,
+        locationId TEXT NOT NULL,
+        wasteMode TEXT NOT NULL DEFAULT 'percentage',
+        wasteValue REAL NOT NULL DEFAULT 0,
+        lowStockThreshold INTEGER,
+        restockListId TEXT,
+        autoRemoveFromList INTEGER DEFAULT 1,
+        notes TEXT,
+        updatedAt TEXT
+      )
+    `,
+    columns: [
+      'id', 'labelTypeId', 'locationId', 'wasteMode', 'wasteValue',
+      'lowStockThreshold', 'restockListId', 'autoRemoveFromList', 'notes', 'updatedAt'
+    ],
+    fromDb: (row: any) => ({
+      id: row.id,
+      labelTypeId: row.labelTypeId,
+      locationId: row.locationId,
+      wasteMode: row.wasteMode === 'fixed' ? 'fixed' : 'percentage',
+      wasteValue: Number.isFinite(Number(row.wasteValue)) ? Number(row.wasteValue) : 0,
+      lowStockThreshold: row.lowStockThreshold !== undefined && row.lowStockThreshold !== null ? Number(row.lowStockThreshold) : undefined,
+      restockListId: row.restockListId || undefined,
+      autoRemoveFromList: row.autoRemoveFromList === undefined || row.autoRemoveFromList === null ? true : Boolean(row.autoRemoveFromList),
+      notes: row.notes || undefined,
+      updatedAt: row.updatedAt || undefined
+    }),
+    toDb: (item: any) => ({
+      id: item.id,
+      labelTypeId: item.labelTypeId,
+      locationId: item.locationId,
+      wasteMode: item.wasteMode === 'fixed' ? 'fixed' : 'percentage',
+      wasteValue: Number.isFinite(Number(item.wasteValue)) ? Number(item.wasteValue) : 0,
+      lowStockThreshold: item.lowStockThreshold !== undefined && item.lowStockThreshold !== null ? Math.round(Number(item.lowStockThreshold)) : null,
+      restockListId: item.restockListId || null,
+      autoRemoveFromList: item.autoRemoveFromList === false || item.autoRemoveFromList === 0 ? 0 : 1,
+      notes: item.notes || null,
+      updatedAt: item.updatedAt || new Date().toISOString()
+    })
+  },
+  label_defaults: {
+    primaryKey: 'id',
+    createSql: `
+      CREATE TABLE IF NOT EXISTS label_defaults (
+        id TEXT PRIMARY KEY,
+        locationId TEXT NOT NULL,
+        speciesId TEXT,
+        useCustomLabels INTEGER DEFAULT 1,
+        labelTypeId TEXT,
+        updatedAt TEXT
+      )
+    `,
+    columns: ['id', 'locationId', 'speciesId', 'useCustomLabels', 'labelTypeId', 'updatedAt'],
+    fromDb: (row: any) => ({
+      id: row.id,
+      locationId: row.locationId,
+      speciesId: row.speciesId || undefined,
+      useCustomLabels: row.useCustomLabels === 1 || row.useCustomLabels === true,
+      labelTypeId: row.labelTypeId || undefined,
+      updatedAt: row.updatedAt || undefined
+    }),
+    toDb: (item: any) => ({
+      id: item.id,
+      locationId: item.locationId,
+      speciesId: item.speciesId || null,
+      useCustomLabels: item.useCustomLabels ? 1 : 0,
+      labelTypeId: item.labelTypeId || null,
+      updatedAt: item.updatedAt || new Date().toISOString()
+    })
+  },
+  label_balances: {
+    primaryKey: 'id',
+    createSql: `
+      CREATE TABLE IF NOT EXISTS label_balances (
+        id TEXT PRIMARY KEY,
+        labelTypeId TEXT NOT NULL,
+        locationId TEXT NOT NULL,
+        quantityLabels INTEGER NOT NULL DEFAULT 0,
+        lastReconciledAt TEXT,
+        updatedAt TEXT
+      )
+    `,
+    columns: ['id', 'labelTypeId', 'locationId', 'quantityLabels', 'lastReconciledAt', 'updatedAt'],
+    fromDb: (row: any) => ({
+      id: row.id,
+      labelTypeId: row.labelTypeId,
+      locationId: row.locationId,
+      quantityLabels: Math.round(Number(row.quantityLabels) || 0),
+      lastReconciledAt: row.lastReconciledAt || undefined,
+      updatedAt: row.updatedAt || undefined
+    }),
+    toDb: (item: any) => ({
+      id: item.id,
+      labelTypeId: item.labelTypeId,
+      locationId: item.locationId,
+      quantityLabels: Math.round(Number(item.quantityLabels) || 0),
+      lastReconciledAt: item.lastReconciledAt || null,
+      updatedAt: item.updatedAt || new Date().toISOString()
+    })
+  },
+  label_transactions: {
+    primaryKey: 'id',
+    createSql: `
+      CREATE TABLE IF NOT EXISTS label_transactions (
+        id TEXT PRIMARY KEY,
+        labelTypeId TEXT NOT NULL,
+        locationId TEXT NOT NULL,
+        counterpartyLocationId TEXT,
+        type TEXT NOT NULL,
+        quantityDelta INTEGER NOT NULL,
+        rollsDelta REAL,
+        rollSizeSnapshot INTEGER NOT NULL DEFAULT 1000,
+        orderId TEXT,
+        packageCount INTEGER,
+        wasteCount INTEGER,
+        wasteMode TEXT,
+        wasteValue REAL,
+        balanceAfter INTEGER NOT NULL DEFAULT 0,
+        notes TEXT,
+        createdAt TEXT NOT NULL,
+        createdBy TEXT
+      )
+    `,
+    columns: [
+      'id', 'labelTypeId', 'locationId', 'counterpartyLocationId', 'type',
+      'quantityDelta', 'rollsDelta', 'rollSizeSnapshot', 'orderId',
+      'packageCount', 'wasteCount', 'wasteMode', 'wasteValue',
+      'balanceAfter', 'notes', 'createdAt', 'createdBy'
+    ],
+    fromDb: (row: any) => ({
+      id: row.id,
+      labelTypeId: row.labelTypeId,
+      locationId: row.locationId,
+      counterpartyLocationId: row.counterpartyLocationId || undefined,
+      type: row.type || 'manual_adjustment',
+      quantityDelta: Math.round(Number(row.quantityDelta) || 0),
+      rollsDelta: row.rollsDelta !== undefined && row.rollsDelta !== null ? Number(row.rollsDelta) : undefined,
+      rollSizeSnapshot: Math.max(1, Math.round(Number(row.rollSizeSnapshot) || 1000)),
+      orderId: row.orderId || undefined,
+      packageCount: row.packageCount !== undefined && row.packageCount !== null ? Number(row.packageCount) : undefined,
+      wasteCount: row.wasteCount !== undefined && row.wasteCount !== null ? Number(row.wasteCount) : undefined,
+      wasteMode: row.wasteMode === 'fixed' ? 'fixed' : row.wasteMode === 'percentage' ? 'percentage' : undefined,
+      wasteValue: row.wasteValue !== undefined && row.wasteValue !== null ? Number(row.wasteValue) : undefined,
+      balanceAfter: Math.round(Number(row.balanceAfter) || 0),
+      notes: row.notes || undefined,
+      createdAt: row.createdAt || new Date().toISOString(),
+      createdBy: row.createdBy || undefined
+    }),
+    toDb: (item: any) => ({
+      id: item.id,
+      labelTypeId: item.labelTypeId,
+      locationId: item.locationId,
+      counterpartyLocationId: item.counterpartyLocationId || null,
+      type: item.type || 'manual_adjustment',
+      quantityDelta: Math.round(Number(item.quantityDelta) || 0),
+      rollsDelta: item.rollsDelta !== undefined && item.rollsDelta !== null ? Number(item.rollsDelta) : null,
+      rollSizeSnapshot: Math.max(1, Math.round(Number(item.rollSizeSnapshot) || 1000)),
+      orderId: item.orderId || null,
+      packageCount: item.packageCount !== undefined && item.packageCount !== null ? Math.round(Number(item.packageCount)) : null,
+      wasteCount: item.wasteCount !== undefined && item.wasteCount !== null ? Math.round(Number(item.wasteCount)) : null,
+      wasteMode: item.wasteMode || null,
+      wasteValue: item.wasteValue !== undefined && item.wasteValue !== null ? Number(item.wasteValue) : null,
+      balanceAfter: Math.round(Number(item.balanceAfter) || 0),
+      notes: item.notes || null,
+      createdAt: item.createdAt || new Date().toISOString(),
+      createdBy: item.createdBy || null
     })
   },
   app_users: {
@@ -2160,6 +2430,21 @@ function initDatabase() {
         console.log("Adding 'speciesId' column to butcher_orders table...");
         db.prepare("ALTER TABLE butcher_orders ADD COLUMN speciesId TEXT").run();
       }
+      if (!butcherOrderCols.some(col => col.name === 'useCustomLabels')) {
+        db.prepare("ALTER TABLE butcher_orders ADD COLUMN useCustomLabels INTEGER DEFAULT 0").run();
+      }
+      if (!butcherOrderCols.some(col => col.name === 'labelTypeId')) {
+        db.prepare("ALTER TABLE butcher_orders ADD COLUMN labelTypeId TEXT").run();
+      }
+      if (!butcherOrderCols.some(col => col.name === 'labelPackagesCount')) {
+        db.prepare("ALTER TABLE butcher_orders ADD COLUMN labelPackagesCount INTEGER").run();
+      }
+      if (!butcherOrderCols.some(col => col.name === 'labelWasteCount')) {
+        db.prepare("ALTER TABLE butcher_orders ADD COLUMN labelWasteCount INTEGER").run();
+      }
+      if (!butcherOrderCols.some(col => col.name === 'labelTotalDeducted')) {
+        db.prepare("ALTER TABLE butcher_orders ADD COLUMN labelTotalDeducted INTEGER").run();
+      }
     } catch (e) {
       console.error("Error checking/adding columns to butcher_orders:", e);
     }
@@ -2551,6 +2836,11 @@ function loadStateSync(): AppInventoryState {
         saveTableData('locations', defaultInitialState.locations || []);
         saveTableData('movement_orders', defaultInitialState.movementOrders || []);
         saveTableData('voice_dictionary', defaultInitialState.voiceDictionary || []);
+        saveTableData('label_types', defaultInitialState.labelTypes || []);
+        saveTableData('label_processor_configs', defaultInitialState.labelProcessorConfigs || []);
+        saveTableData('label_defaults', defaultInitialState.labelDefaults || []);
+        saveTableData('label_balances', defaultInitialState.labelBalances || []);
+        saveTableData('label_transactions', defaultInitialState.labelTransactions || []);
       });
       transaction();
       
@@ -2706,7 +2996,12 @@ function loadStateSync(): AppInventoryState {
       notificationLogs: loadTableData('notification_logs') || [],
       appConfig: appConfig,
       pwaDevices: loadTableData('pwa_devices') || [],
-      undoJournal: loadTableData('undo_sql_journal') || []
+      undoJournal: loadTableData('undo_sql_journal') || [],
+      labelTypes: loadTableData('label_types') || [],
+      labelProcessorConfigs: loadTableData('label_processor_configs') || [],
+      labelDefaults: loadTableData('label_defaults') || [],
+      labelBalances: loadTableData('label_balances') || [],
+      labelTransactions: loadTableData('label_transactions') || []
     };
   } catch (err: any) {
     console.error('Error loading state from SQLite:', err);
@@ -2853,6 +3148,21 @@ function saveStateSync(state: AppInventoryState, affectedTables?: string[], hist
       }
       if (shouldSync('undo_sql_journal') && (state as any).undoJournal) {
         syncTableData('undo_sql_journal', (state as any).undoJournal);
+      }
+      if (shouldSync('label_types')) {
+        syncTableData('label_types', state.labelTypes || [], collectInverse ? inverseCollector : undefined);
+      }
+      if (shouldSync('label_processor_configs')) {
+        syncTableData('label_processor_configs', state.labelProcessorConfigs || [], collectInverse ? inverseCollector : undefined);
+      }
+      if (shouldSync('label_defaults')) {
+        syncTableData('label_defaults', state.labelDefaults || [], collectInverse ? inverseCollector : undefined);
+      }
+      if (shouldSync('label_balances')) {
+        syncTableData('label_balances', state.labelBalances || [], collectInverse ? inverseCollector : undefined);
+      }
+      if (shouldSync('label_transactions')) {
+        syncTableData('label_transactions', state.labelTransactions || [], collectInverse ? inverseCollector : undefined);
       }
 
       // Record inverse SQL operations for instantaneous row-delta undo (skipped for bulk/audit-only/order-revert or large batches)
@@ -3055,6 +3365,12 @@ function normalizeState(state: AppInventoryState): AppInventoryState {
   if (normalizedSpeciesMig.changedButcherOrders) {
     state.butcherOrders = normalizedSpeciesMig.butcherOrders;
   }
+
+  if (!Array.isArray(state.labelTypes)) state.labelTypes = [];
+  if (!Array.isArray(state.labelProcessorConfigs)) state.labelProcessorConfigs = [];
+  if (!Array.isArray(state.labelDefaults)) state.labelDefaults = [];
+  if (!Array.isArray(state.labelBalances)) state.labelBalances = [];
+  if (!Array.isArray(state.labelTransactions)) state.labelTransactions = [];
 
   if (!Array.isArray(state.voiceDictionary)) {
     state.voiceDictionary = [];
@@ -4326,7 +4642,9 @@ async function triggerNotification(
     lists = lists.filter(l => l.notificationEnabled);
   }
 
-  if (lists.length === 0) {
+  const labelDigestSection = !isExplicitListTrigger ? formatLabelLowStockDigestSection(state) : { text: '', count: 0 };
+
+  if (lists.length === 0 && labelDigestSection.count === 0) {
     return { success: true, results: [], messagesSent: 0 };
   }
 
@@ -4418,6 +4736,37 @@ async function triggerNotification(
         notifiedListIds.add(list.id);
         messagesSent += dispatchOut.results.filter(r => r.success).length;
         dispatchOut.results.forEach(r => results.push({ title, ...r }));
+      }
+    }
+
+    // Append low-stock label alerts to Daily Digest when enabled
+    if (labelDigestSection.count > 0) {
+      const labelAlertCfg = parseLabelAlertSettings(state.appConfig);
+      const enabledChannelSet = new Set(channels.filter((c: any) => c.enabled).map((c: any) => c.id));
+      const candidateIds: string[] =
+        labelAlertCfg.channelIds.length > 0
+          ? labelAlertCfg.channelIds
+          : (settings.defaultChannelIds || []);
+      const resolvedIds: string[] = Array.from(new Set(candidateIds.filter(Boolean))).filter((id: string) =>
+        enabledChannelSet.has(id)
+      );
+      const effectiveIds: string[] = resolvedIds.length > 0 ? resolvedIds : ['__fallback_in_app__'];
+      const override = (labelAlertCfg.recipientOverride || '').trim();
+
+      for (const chId of effectiveIds) {
+        const bucketKey = `${chId}::${override}`;
+        if (!combinedBuckets.has(bucketKey)) {
+          combinedBuckets.set(bucketKey, {
+            channelId: chId,
+            recipientOverride: override || undefined,
+            sections: [],
+            listIds: [],
+            listNames: []
+          });
+        }
+        const bucket = combinedBuckets.get(bucketKey)!;
+        bucket.sections.push(labelDigestSection.text);
+        bucket.listNames.push('Label Inventory');
       }
     }
 
@@ -4684,6 +5033,63 @@ async function processImmediateNotificationsForAction(
           listName: list.name,
           recipientOverride: list.notificationRecipientOverride,
           metadata: { breachedProductIds: breaches.map(b => b.item.productId) }
+        });
+        if (out.logs.length > 0) logsCreated = true;
+      }
+    }
+
+    // 3. Dedicated Label Inventory Low-Stock Alerts (Global, Home Base, & Per-Processor)
+    const labelAlertActions = new Set([
+      'ADD_BUTCHER_ORDER',
+      'EDIT_BUTCHER_ORDER',
+      'DELETE_BUTCHER_ORDER',
+      'ADD_OFFSITE_ENTRY',
+      'UPDATE_OFFSITE_ENTRY',
+      'DELETE_OFFSITE_ENTRY',
+      'BULK_DELETE_OFFSITE_ENTRIES',
+      'BULK_EDIT_OFFSITE_ENTRIES',
+      'RECEIVE_LABEL_STOCK',
+      'TRANSFER_LABEL_STOCK',
+      'ADJUST_LABEL_STOCK',
+      'RECONCILE_LABEL_STOCK',
+      'EDIT_LABEL_TYPE',
+      'UPSERT_LABEL_PROCESSOR_CONFIG'
+    ]);
+
+    if (labelAlertActions.has(action.type)) {
+      const labelBreaches = detectNewlyBreachedLabelAlerts(prevState, nextState);
+      if (labelBreaches.length > 0) {
+        const labelAlertCfg = parseLabelAlertSettings(nextState.appConfig);
+        const enabledChannelSet = new Set(channels.filter((c: any) => c.enabled).map((c: any) => c.id));
+        const candidateIds: string[] =
+          labelAlertCfg.channelIds.length > 0
+            ? labelAlertCfg.channelIds
+            : (settings.defaultChannelIds || []);
+        const targetChannelIds: string[] = Array.from(new Set(candidateIds.filter(Boolean))).filter((id: string) =>
+          enabledChannelSet.has(id)
+        );
+
+        const lines = labelBreaches.map((b, idx) => {
+          const scopeTag =
+            b.scope === 'global'
+              ? 'Global Reorder'
+              : b.scope === 'home'
+                ? 'Home Base Reserve'
+                : b.locationName;
+          const statusWord = b.currentLabels <= 0 ? 'OUT OF STOCK' : 'LOW STOCK';
+          return `${idx + 1}. ${b.labelName} [${scopeTag}]: ${formatLabelCount(b.currentLabels)} labels (${b.rollsRemaining}) — Threshold ${formatLabelCount(b.thresholdLabels)} [${statusWord}]`;
+        });
+
+        const title =
+          labelBreaches.length === 1
+            ? `Label Alert: ${labelBreaches[0].labelName} (${labelBreaches[0].scope === 'global' ? 'Global' : labelBreaches[0].locationName})`
+            : `Label Low-Stock Alert: ${labelBreaches.length} threshold(s) reached`;
+        const message = `Low-stock label inventory alert:\n\n${lines.join('\n')}`;
+
+        const out = await dispatchToChannels(targetChannelIds, title, message, nextState, {
+          eventSource: 'label_low_stock_alert',
+          recipientOverride: labelAlertCfg.recipientOverride || undefined,
+          metadata: { breaches: labelBreaches }
         });
         if (out.logs.length > 0) logsCreated = true;
       }
@@ -7113,7 +7519,62 @@ export const DATABASE_TABLE_DEFINITIONS = [
       { table: 'locations', foreignKey: 'locationId', label: 'Off-Site Locations' },
       { table: 'species_primals', foreignKey: 'speciesId', label: 'Species & Primal Cuts' }
     ],
-    dependents: ['off_site_entries']
+    dependents: ['off_site_entries', 'label_transactions']
+  },
+  {
+    name: 'label_types',
+    label: 'Butcher Label Types',
+    category: 'catalog',
+    categoryLabel: 'Product Catalog & Cuts',
+    iconName: 'Tag',
+    description: 'Pre-printed label roll definitions, roll sizes, suppliers, and global/home low-stock thresholds',
+    dependents: ['label_processor_configs', 'label_defaults', 'label_balances', 'label_transactions']
+  },
+  {
+    name: 'label_processor_configs',
+    label: 'Processor Label Wastage & Threshold Rules',
+    category: 'catalog',
+    categoryLabel: 'Product Catalog & Cuts',
+    iconName: 'Sliders',
+    description: 'Per-processor wastage rates (% or fixed per order), low-stock thresholds, and restock list links',
+    dependsOn: [
+      { table: 'label_types', foreignKey: 'labelTypeId', label: 'Butcher Label Types' },
+      { table: 'locations', foreignKey: 'locationId', label: 'Off-Site Locations' }
+    ]
+  },
+  {
+    name: 'label_defaults',
+    label: 'Butcher & Species Default Labels',
+    category: 'catalog',
+    categoryLabel: 'Product Catalog & Cuts',
+    iconName: 'ClipboardCheck',
+    description: 'Automatic default label assignments per butcher/processor and species',
+    dependsOn: [
+      { table: 'locations', foreignKey: 'locationId', label: 'Off-Site Locations' },
+      { table: 'label_types', foreignKey: 'labelTypeId', label: 'Butcher Label Types' }
+    ]
+  },
+  {
+    name: 'label_balances',
+    label: 'Label Inventory Balances',
+    category: 'inventory',
+    categoryLabel: 'Inventory Stock',
+    iconName: 'Layers',
+    description: 'Current on-hand label and roll counts at Home Base and each processor',
+    dependsOn: [
+      { table: 'label_types', foreignKey: 'labelTypeId', label: 'Butcher Label Types' }
+    ]
+  },
+  {
+    name: 'label_transactions',
+    label: 'Label Audit Ledger & History',
+    category: 'system',
+    categoryLabel: 'System & Preferences',
+    iconName: 'Clock',
+    description: 'Permanent audit trail of roll receipts, transfers, order deductions, on-site usage, and reconciliations',
+    dependsOn: [
+      { table: 'label_types', foreignKey: 'labelTypeId', label: 'Butcher Label Types' }
+    ]
   },
   {
     name: 'custom_lists',
@@ -7245,6 +7706,11 @@ export const TABLE_ALIAS_MAP: Record<string, string[]> = {
   undo_sql_journal: ['undo_sql_journal'],
   app_users: ['app_users'],
   user_sessions: ['user_sessions'],
+  label_types: ['label_types'],
+  label_processor_configs: ['label_processor_configs'],
+  label_defaults: ['label_defaults'],
+  label_balances: ['label_balances'],
+  label_transactions: ['label_transactions'],
 
   // CamelCase aliases
   containerTemplates: ['container_templates'],
@@ -7269,19 +7735,25 @@ export const TABLE_ALIAS_MAP: Record<string, string[]> = {
   userSessions: ['user_sessions'],
   users: ['app_users'],
   sessions: ['user_sessions'],
+  labelTypes: ['label_types'],
+  labelProcessorConfigs: ['label_processor_configs'],
+  labelDefaults: ['label_defaults'],
+  labelBalances: ['label_balances'],
+  labelTransactions: ['label_transactions'],
+  labels: ['label_types', 'label_processor_configs', 'label_defaults', 'label_balances', 'label_transactions'],
 
   // Broad Section aliases
   layout: ['freezers', 'containers', 'container_templates'],
-  catalog: ['products', 'categories', 'species_primals', 'butcher_orders'],
-  inventory: ['meat_cuts'],
-  stock: ['meat_cuts'],
+  catalog: ['products', 'categories', 'species_primals', 'butcher_orders', 'label_types', 'label_processor_configs', 'label_defaults'],
+  inventory: ['meat_cuts', 'label_balances'],
+  stock: ['meat_cuts', 'label_balances'],
   items: ['products', 'categories', 'species_primals'],
-  offsite: ['locations', 'pallets', 'boxes', 'off_site_entries', 'movement_orders'],
+  offsite: ['locations', 'pallets', 'boxes', 'off_site_entries', 'movement_orders', 'label_types', 'label_processor_configs', 'label_defaults', 'label_balances', 'label_transactions'],
   lists: ['custom_lists', 'tags'],
-  system: ['app_config', 'notification_channels', 'notification_settings', 'notification_logs', 'history', 'pwa_devices', 'undo_sql_journal', 'voice_dictionary', 'app_users', 'user_sessions'],
+  system: ['app_config', 'notification_channels', 'notification_settings', 'notification_logs', 'history', 'pwa_devices', 'undo_sql_journal', 'voice_dictionary', 'app_users', 'user_sessions', 'label_transactions'],
   settings: ['app_config', 'notification_channels', 'notification_settings', 'notification_logs', 'pwa_devices', 'undo_sql_journal', 'voice_dictionary', 'app_users', 'user_sessions'],
-  audit: ['history', 'undo_sql_journal'],
-  logs: ['history', 'notification_logs', 'undo_sql_journal'],
+  audit: ['history', 'undo_sql_journal', 'label_transactions'],
+  logs: ['history', 'notification_logs', 'undo_sql_journal', 'label_transactions'],
   devices: ['pwa_devices']
 };
 
@@ -7657,6 +8129,45 @@ function checkDatabaseDependencies(srcDb: any, selectedTables: string[]) {
     } catch (e) {}
   }
 
+  // Check label child tables -> label_types dependency
+  const labelChildTables = [
+    { name: 'label_processor_configs', label: 'Processor Label Rules' },
+    { name: 'label_defaults', label: 'Default Label Rules' },
+    { name: 'label_balances', label: 'Label Balances' },
+    { name: 'label_transactions', label: 'Label Audit Ledger' }
+  ];
+  if (!isTableSelected('label_types')) {
+    const activeLabelTypeIds = getExistingIds(db, 'label_types');
+    for (const child of labelChildTables) {
+      if (!isTableSelected(child.name)) continue;
+      try {
+        const rows = srcDb.prepare(`SELECT labelTypeId FROM ${child.name} WHERE labelTypeId IS NOT NULL`).all() as any[];
+        const missingIds = new Set<string>();
+        let missingCount = 0;
+        for (const r of rows) {
+          const id = String(r.labelTypeId || '').trim();
+          if (id && !activeLabelTypeIds.has(id)) {
+            missingIds.add(id);
+            missingCount++;
+          }
+        }
+        if (missingCount > 0) {
+          issues.push({
+            sourceTable: child.name,
+            sourceLabel: child.label,
+            targetTable: 'label_types',
+            targetLabel: 'Butcher Label Types',
+            missingCount,
+            sampleIds: Array.from(missingIds).slice(0, 5),
+            message: `${missingCount} row(s) in ${child.label} reference label type ID(s) missing from active label_types.`,
+            recommendation: 'label_types'
+          });
+          suggestedTables.add('label_types');
+        }
+      } catch (e) {}
+    }
+  }
+
   return {
     hasMissingDependencies: issues.length > 0,
     issues,
@@ -7791,6 +8302,41 @@ function checkJsonDependencies(data: any, selectedTables: string[]) {
     }
   }
 
+  if (!isTableSelected('label_types')) {
+    const activeLabelTypeIds = getExistingIds(db, 'label_types');
+    const jsonLabelChildren: Array<{ table: string; label: string; rows: any[] }> = [
+      { table: 'label_processor_configs', label: 'Processor Label Rules', rows: data.labelProcessorConfigs || data.label_processor_configs || [] },
+      { table: 'label_defaults', label: 'Default Label Rules', rows: data.labelDefaults || data.label_defaults || [] },
+      { table: 'label_balances', label: 'Label Balances', rows: data.labelBalances || data.label_balances || [] },
+      { table: 'label_transactions', label: 'Label Audit Ledger', rows: data.labelTransactions || data.label_transactions || [] }
+    ];
+    for (const child of jsonLabelChildren) {
+      if (!isTableSelected(child.table) || !Array.isArray(child.rows)) continue;
+      const missingIds = new Set<string>();
+      let missingCount = 0;
+      for (const r of child.rows) {
+        const lid = String(r?.labelTypeId || '').trim();
+        if (lid && !activeLabelTypeIds.has(lid)) {
+          missingIds.add(lid);
+          missingCount++;
+        }
+      }
+      if (missingCount > 0) {
+        issues.push({
+          sourceTable: child.table,
+          sourceLabel: child.label,
+          targetTable: 'label_types',
+          targetLabel: 'Butcher Label Types',
+          missingCount,
+          sampleIds: Array.from(missingIds).slice(0, 5),
+          message: `${missingCount} row(s) in ${child.label} reference label type ID(s) missing from active label_types.`,
+          recommendation: 'label_types'
+        });
+        suggestedTables.add('label_types');
+      }
+    }
+  }
+
   return {
     hasMissingDependencies: issues.length > 0,
     issues,
@@ -7874,6 +8420,11 @@ function restoreFromJsonData(backupData: any, targetSections?: string[]): AppInv
   const srcVoiceDictionary = backupData.voiceDictionary || backupData.voice_dictionary || backupData.customDictionary;
   const srcAppUsers = backupData.appUsers || backupData.app_users;
   const srcUserSessions = backupData.userSessions || backupData.user_sessions;
+  const srcLabelTypes = backupData.labelTypes || backupData.label_types;
+  const srcLabelProcessorConfigs = backupData.labelProcessorConfigs || backupData.label_processor_configs;
+  const srcLabelDefaults = backupData.labelDefaults || backupData.label_defaults;
+  const srcLabelBalances = backupData.labelBalances || backupData.label_balances;
+  const srcLabelTransactions = backupData.labelTransactions || backupData.label_transactions;
 
   if (isFull) {
     const rawSettings = srcNotificationSettings || currentState.notificationSettings || [];
@@ -7899,6 +8450,11 @@ function restoreFromJsonData(backupData: any, targetSections?: string[]): AppInv
       customLists: migration.migrated ? migration.customLists : (srcCustomLists || []),
       tags: srcTags || [],
       voiceDictionary: srcVoiceDictionary || [],
+      labelTypes: srcLabelTypes || [],
+      labelProcessorConfigs: srcLabelProcessorConfigs || [],
+      labelDefaults: srcLabelDefaults || [],
+      labelBalances: srcLabelBalances || [],
+      labelTransactions: srcLabelTransactions || [],
       history: srcHistory || [],
       notificationChannels: migration.migrated ? migration.channels : (srcNotificationChannels || []),
       notificationSettings: migration.migrated ? [migration.settings] : rawSettings,
@@ -7986,6 +8542,26 @@ function restoreFromJsonData(backupData: any, targetSections?: string[]): AppInv
   if (tablesToRestore.has('voice_dictionary') && srcVoiceDictionary) {
     currentState.voiceDictionary = srcVoiceDictionary;
     affectedTablesList.push('voice_dictionary');
+  }
+  if (tablesToRestore.has('label_types') && srcLabelTypes) {
+    currentState.labelTypes = srcLabelTypes;
+    affectedTablesList.push('label_types');
+  }
+  if (tablesToRestore.has('label_processor_configs') && srcLabelProcessorConfigs) {
+    currentState.labelProcessorConfigs = srcLabelProcessorConfigs;
+    affectedTablesList.push('label_processor_configs');
+  }
+  if (tablesToRestore.has('label_defaults') && srcLabelDefaults) {
+    currentState.labelDefaults = srcLabelDefaults;
+    affectedTablesList.push('label_defaults');
+  }
+  if (tablesToRestore.has('label_balances') && srcLabelBalances) {
+    currentState.labelBalances = srcLabelBalances;
+    affectedTablesList.push('label_balances');
+  }
+  if (tablesToRestore.has('label_transactions') && srcLabelTransactions) {
+    currentState.labelTransactions = srcLabelTransactions;
+    affectedTablesList.push('label_transactions');
   }
   if (tablesToRestore.has('app_config') && srcAppConfig) {
     currentState.appConfig = Array.isArray(srcAppConfig) ? srcAppConfig : (srcAppConfig && typeof srcAppConfig === 'object' ? Object.entries(srcAppConfig).map(([key, value]) => ({ key, value: typeof value === 'string' ? value : JSON.stringify(value) })) : (currentState.appConfig || []));
@@ -8448,6 +9024,8 @@ app.get('/api/backups/preview/:filename', async (req, res) => {
         targetSummary.counts.speciesPrimals = targetSummary.tableCounts.species_primals;
         targetSummary.counts.settings = targetSummary.tableCounts.app_config;
         targetSummary.counts.voiceDictionary = targetSummary.tableCounts.voice_dictionary;
+        targetSummary.counts.labelTypes = targetSummary.tableCounts.label_types;
+        targetSummary.counts.labelTransactions = targetSummary.tableCounts.label_transactions;
 
         let tempButcherRecordsCount = 0;
         try {
@@ -8544,7 +9122,12 @@ app.get('/api/backups/preview/:filename', async (req, res) => {
           pwa_devices: getArrayLength(data.pwaDevices || data.pwa_devices || data.devices),
           undo_sql_journal: getArrayLength(data.undoJournal || data.undo_sql_journal || data.undo_journal || data.undoSqlJournal),
           app_users: getArrayLength(data.appUsers || data.app_users),
-          user_sessions: getArrayLength(data.userSessions || data.user_sessions)
+          user_sessions: getArrayLength(data.userSessions || data.user_sessions),
+          label_types: getArrayLength(data.labelTypes || data.label_types),
+          label_processor_configs: getArrayLength(data.labelProcessorConfigs || data.label_processor_configs),
+          label_defaults: getArrayLength(data.labelDefaults || data.label_defaults),
+          label_balances: getArrayLength(data.labelBalances || data.label_balances),
+          label_transactions: getArrayLength(data.labelTransactions || data.label_transactions)
         };
 
         summary.counts.freezers = summary.tableCounts.freezers;
@@ -8555,6 +9138,8 @@ app.get('/api/backups/preview/:filename', async (req, res) => {
         summary.counts.customLists = summary.tableCounts.custom_lists;
         summary.counts.tags = summary.tableCounts.tags;
         summary.counts.voiceDictionary = summary.tableCounts.voice_dictionary;
+        summary.counts.labelTypes = summary.tableCounts.label_types;
+        summary.counts.labelTransactions = summary.tableCounts.label_transactions;
         summary.counts.history = summary.tableCounts.history;
         summary.counts.butcherOrders = summary.tableCounts.butcher_orders;
         summary.counts.speciesPrimals = summary.tableCounts.species_primals;
@@ -8662,7 +9247,12 @@ app.get('/api/backups/preview/:filename', async (req, res) => {
               pwa_devices: getArrayLength(parsed.pwaDevices || parsed.pwa_devices),
               undo_sql_journal: getArrayLength(parsed.undoJournal || parsed.undo_sql_journal),
               app_users: getArrayLength(parsed.appUsers || parsed.app_users),
-              user_sessions: getArrayLength(parsed.userSessions || parsed.user_sessions)
+              user_sessions: getArrayLength(parsed.userSessions || parsed.user_sessions),
+              label_types: getArrayLength(parsed.labelTypes || parsed.label_types),
+              label_processor_configs: getArrayLength(parsed.labelProcessorConfigs || parsed.label_processor_configs),
+              label_defaults: getArrayLength(parsed.labelDefaults || parsed.label_defaults),
+              label_balances: getArrayLength(parsed.labelBalances || parsed.label_balances),
+              label_transactions: getArrayLength(parsed.labelTransactions || parsed.label_transactions)
             };
           }
         }
@@ -8713,6 +9303,8 @@ app.get('/api/backups/preview/:filename', async (req, res) => {
       currentCounts.tags = currentTableCounts.tags;
       currentCounts.voiceDictionary = currentTableCounts.voice_dictionary;
       currentCounts.speciesPrimals = currentTableCounts.species_primals;
+      currentCounts.labelTypes = currentTableCounts.label_types;
+      currentCounts.labelTransactions = currentTableCounts.label_transactions;
       currentCounts.history = currentTableCounts.history;
       currentCounts.settings = currentTableCounts.app_config;
       currentCounts.images = currentTableCounts.images;
@@ -8968,7 +9560,7 @@ app.post('/api/backups/import-zip', async (req: any, res) => {
       if (restoreContainers || (restoreOnSite && restoreContainers !== false)) explicitTables.push('containers', 'container_templates');
       if (restoreProducts || (restoreOnSite && restoreProducts !== false)) explicitTables.push('products', 'categories', 'species_primals');
       if (restoreMeatCuts || (restoreOnSite && restoreMeatCuts !== false)) explicitTables.push('meat_cuts');
-      if (restoreOffSite) explicitTables.push('off_site_entries', 'locations', 'pallets', 'boxes', 'movement_orders', 'butcher_orders', 'species_primals');
+      if (restoreOffSite) explicitTables.push('off_site_entries', 'locations', 'pallets', 'boxes', 'movement_orders', 'butcher_orders', 'species_primals', 'label_types', 'label_processor_configs', 'label_defaults', 'label_balances', 'label_transactions');
       if (restoreCustomLists || (restoreOnSite && restoreCustomLists !== false)) explicitTables.push('custom_lists');
       if (restoreTags || (restoreOnSite && restoreTags !== false)) explicitTables.push('tags');
       if (restoreOnSite) explicitTables.push('voice_dictionary');
@@ -12242,7 +12834,28 @@ function getAffectedTablesForAction(actionType: string): string[] | undefined {
     case 'EDIT_BUTCHER_ORDER':
     case 'UPDATE_BUTCHER_STATUS':
     case 'LINK_BUTCHER_CONTAINER':
-      return ['butcher_orders', 'species_primals', 'off_site_entries', 'containers', 'meat_cuts', 'history'];
+      return ['butcher_orders', 'species_primals', 'off_site_entries', 'containers', 'meat_cuts', 'label_balances', 'label_transactions', 'custom_lists', 'history'];
+
+    case 'ADD_LABEL_TYPE':
+    case 'EDIT_LABEL_TYPE':
+    case 'DELETE_LABEL_TYPE':
+      return ['label_types', 'label_processor_configs', 'label_defaults', 'label_balances', 'custom_lists', 'history'];
+
+    case 'UPSERT_LABEL_PROCESSOR_CONFIG':
+    case 'DELETE_LABEL_PROCESSOR_CONFIG':
+      return ['label_processor_configs', 'custom_lists', 'history'];
+
+    case 'UPSERT_LABEL_DEFAULT_RULE':
+    case 'DELETE_LABEL_DEFAULT_RULE':
+      return ['label_defaults', 'history'];
+
+    case 'RECEIVE_LABEL_STOCK':
+    case 'TRANSFER_LABEL_STOCK':
+    case 'ADJUST_LABEL_STOCK':
+      return ['label_balances', 'label_transactions', 'custom_lists', 'history'];
+
+    case 'RECONCILE_LABEL_STOCK':
+      return ['label_balances', 'label_transactions', 'label_processor_configs', 'custom_lists', 'history'];
 
     case 'RENAME_BUTCHER_SPECIES':
       return ['species_primals', 'products', 'butcher_orders', 'app_config', 'history'];
@@ -12358,7 +12971,18 @@ app.post('/api/inventory/action', requireEditAuth, async (req: any, res) => {
     'RENAME_BUTCHER_SPECIES',
     'DELETE_BUTCHER_ORDER_TAG',
     'RENAME_BUTCHER_DOCUMENT_TYPE',
-    'DELETE_BUTCHER_DOCUMENT_TYPE'
+    'DELETE_BUTCHER_DOCUMENT_TYPE',
+    'ADD_LABEL_TYPE',
+    'EDIT_LABEL_TYPE',
+    'DELETE_LABEL_TYPE',
+    'UPSERT_LABEL_PROCESSOR_CONFIG',
+    'DELETE_LABEL_PROCESSOR_CONFIG',
+    'UPSERT_LABEL_DEFAULT_RULE',
+    'DELETE_LABEL_DEFAULT_RULE',
+    'RECEIVE_LABEL_STOCK',
+    'TRANSFER_LABEL_STOCK',
+    'ADJUST_LABEL_STOCK',
+    'RECONCILE_LABEL_STOCK'
   ]);
 
   const isOffSiteAction = offSiteActions.has(action.type);
@@ -16957,8 +17581,82 @@ app.post('/api/inventory/action', requireEditAuth, async (req: any, res) => {
         }
         break;
       }
+      case 'ADD_LABEL_TYPE':
+      case 'EDIT_LABEL_TYPE':
+      case 'DELETE_LABEL_TYPE':
+      case 'UPSERT_LABEL_PROCESSOR_CONFIG':
+      case 'DELETE_LABEL_PROCESSOR_CONFIG':
+      case 'UPSERT_LABEL_DEFAULT_RULE':
+      case 'DELETE_LABEL_DEFAULT_RULE':
+      case 'RECEIVE_LABEL_STOCK':
+      case 'TRANSFER_LABEL_STOCK':
+      case 'ADJUST_LABEL_STOCK':
+      case 'RECONCILE_LABEL_STOCK': {
+        const labelResult = applyLabelAction(nextState as any, action, String(ingressUser));
+        if (labelResult && labelResult.changed) {
+          nextState = labelResult.nextState as any;
+          if (labelResult.historyDescription) {
+            const hist = newHistoryEntry(
+              labelResult.historyDescription,
+              labelResult.targetId,
+              undefined,
+              'butcher',
+              buildHistoryDetails({
+                actionType: action.type,
+                undoMode: 'standard'
+              })
+            );
+            nextState.history = addHistory(nextState, hist);
+          }
+        }
+        break;
+      }
       default:
         return res.status(400).json({ error: 'Unsupported action type.' });
+    }
+
+    // Automatic idempotent order label consumption reconciliation for butcher orders & cuts
+    let labelHooksMutated = false;
+    const orderLabelHookActions = new Set([
+      'ADD_BUTCHER_ORDER',
+      'EDIT_BUTCHER_ORDER',
+      'DELETE_BUTCHER_ORDER',
+      'ADD_OFFSITE_ENTRY',
+      'UPDATE_OFFSITE_ENTRY',
+      'DELETE_OFFSITE_ENTRY',
+      'BULK_DELETE_OFFSITE_ENTRIES',
+      'BULK_EDIT_OFFSITE_ENTRIES'
+    ]);
+    if (orderLabelHookActions.has(action.type)) {
+      const candidateOrderIds = new Set<string>();
+      if (action.type === 'ADD_BUTCHER_ORDER' && action.payload?.order?.id) {
+        candidateOrderIds.add(action.payload.order.id);
+      } else if ((action.type === 'EDIT_BUTCHER_ORDER' || action.type === 'DELETE_BUTCHER_ORDER') && action.payload?.orderId) {
+        candidateOrderIds.add(action.payload.orderId);
+      } else {
+        const prevEntryById = new Map<string, any>((state.offSiteEntries || []).map((e: any) => [e.id, e]));
+        const nextEntryById = new Map<string, any>((nextState.offSiteEntries || []).map((e: any) => [e.id, e]));
+        const idsToInspect = new Set<string>([...prevEntryById.keys(), ...nextEntryById.keys()]);
+        for (const eid of idsToInspect) {
+          const p = prevEntryById.get(eid);
+          const n = nextEntryById.get(eid);
+          if (p !== n && (p?.orderId || n?.orderId)) {
+            if (p?.orderId) candidateOrderIds.add(p.orderId);
+            if (n?.orderId) candidateOrderIds.add(n.orderId);
+          }
+        }
+      }
+      if (candidateOrderIds.size > 0) {
+        const hookRes = applyOrderLabelReconciliationHooks(
+          nextState as any,
+          Array.from(candidateOrderIds),
+          String(ingressUser)
+        );
+        if (hookRes.changed) {
+          nextState = hookRes.nextState as any;
+          labelHooksMutated = true;
+        }
+      }
     }
 
     // Ensure newly created audit log entry has clientDevice, clientInfo, and scope populated
@@ -17051,7 +17749,12 @@ app.post('/api/inventory/action', requireEditAuth, async (req: any, res) => {
     }
 
     // Determine targeted tables for fast SQLite delta sync
-    const affectedTables = getAffectedTablesForAction(action.type);
+    let affectedTables = getAffectedTablesForAction(action.type);
+    if (labelHooksMutated && Array.isArray(affectedTables)) {
+      affectedTables = Array.from(
+        new Set([...affectedTables, 'butcher_orders', 'label_balances', 'label_transactions', 'custom_lists'])
+      );
+    }
     const latestHistoryRecord = nextState.history?.[0];
     await saveState(nextState, affectedTables, latestHistoryRecord);
 

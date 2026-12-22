@@ -23,6 +23,7 @@ import {
   applyRenameOrMergeSpecies,
   applyReorderSpeciesPrimals,
 } from '../utils/speciesPrimals';
+import { applyLabelAction } from '../utils/labelReducer';
 import { isSameVariant } from '../utils/inventoryOperations';
 import { generateUUID } from '../components/uuidHelper';
 
@@ -78,6 +79,11 @@ const defaultInitialState: InventoryState = {
   meatCuts: [],
   history: [],
   voiceDictionary: [],
+  labelTypes: [],
+  labelProcessorConfigs: [],
+  labelDefaults: [],
+  labelBalances: [],
+  labelTransactions: [],
 };
 
 export interface SingleUserLock {
@@ -132,6 +138,17 @@ const getActionDescription = (action: Action): string => {
     case 'DELETE_SPECIES_PRIMAL': return 'Deleted species/primal';
     case 'REORDER_SPECIES_PRIMALS': return 'Reordered species/primals';
     case 'RENAME_BUTCHER_SPECIES': return 'Renamed/merged species';
+    case 'ADD_LABEL_TYPE': return 'Created label type';
+    case 'EDIT_LABEL_TYPE': return 'Updated label type';
+    case 'DELETE_LABEL_TYPE': return 'Deleted/archived label type';
+    case 'UPSERT_LABEL_PROCESSOR_CONFIG': return 'Saved processor label rule';
+    case 'DELETE_LABEL_PROCESSOR_CONFIG': return 'Removed processor label rule';
+    case 'UPSERT_LABEL_DEFAULT_RULE': return 'Saved default butcher label rule';
+    case 'DELETE_LABEL_DEFAULT_RULE': return 'Removed default butcher label rule';
+    case 'RECEIVE_LABEL_STOCK': return 'Received label rolls into Home Base';
+    case 'TRANSFER_LABEL_STOCK': return 'Transferred label rolls';
+    case 'ADJUST_LABEL_STOCK': return (action as any).payload?.mode === 'onsite_usage' ? 'Logged on-site label usage' : 'Adjusted label stock';
+    case 'RECONCILE_LABEL_STOCK': return 'Reconciled physical label count';
     default:
       return (action as any).payload?.description || (action as any).description || `Action: ${action.type}`;
   }
@@ -157,7 +174,12 @@ const TABLE_TO_KEY_MAP: Record<string, keyof InventoryState> = {
   'notification_channels': 'notificationChannels',
   'notification_settings': 'notificationSettings',
   'notification_logs': 'notificationLogs',
-  'app_config': 'appConfig'
+  'app_config': 'appConfig',
+  'label_types': 'labelTypes',
+  'label_processor_configs': 'labelProcessorConfigs',
+  'label_defaults': 'labelDefaults',
+  'label_balances': 'labelBalances',
+  'label_transactions': 'labelTransactions'
 };
 
 const STATE_ARRAY_KEYS: (keyof InventoryState)[] = [
@@ -181,7 +203,12 @@ const STATE_ARRAY_KEYS: (keyof InventoryState)[] = [
   'notificationSettings',
   'notificationLogs',
   'containerTemplates',
-  'appConfig'
+  'appConfig',
+  'labelTypes',
+  'labelProcessorConfigs',
+  'labelDefaults',
+  'labelBalances',
+  'labelTransactions'
 ];
 
 function reconcileStateReferences(
@@ -250,7 +277,12 @@ export const normalizeClientState = (s: any): InventoryState => {
     notificationChannels: Array.isArray(s.notificationChannels) ? s.notificationChannels : [],
     notificationSettings: Array.isArray(s.notificationSettings) && s.notificationSettings.length > 0 ? s.notificationSettings : defaultInitialState.notificationSettings,
     notificationLogs: Array.isArray(s.notificationLogs) ? s.notificationLogs : [],
-    appConfig: Array.isArray(s.appConfig) ? s.appConfig : []
+    appConfig: Array.isArray(s.appConfig) ? s.appConfig : [],
+    labelTypes: Array.isArray(s.labelTypes) ? s.labelTypes : [],
+    labelProcessorConfigs: Array.isArray(s.labelProcessorConfigs) ? s.labelProcessorConfigs : [],
+    labelDefaults: Array.isArray(s.labelDefaults) ? s.labelDefaults : [],
+    labelBalances: Array.isArray(s.labelBalances) ? s.labelBalances : [],
+    labelTransactions: Array.isArray(s.labelTransactions) ? s.labelTransactions : []
   };
 };
 
@@ -488,7 +520,8 @@ export const useInventory = (activeView: View = 'product') => {
       const sliceKeys: (keyof InventoryState)[] = [
         'meatCuts', 'containers', 'freezers', 'products', 'categories', 'speciesPrimals',
         'pallets', 'boxes', 'customLists', 'tags', 'locations',
-        'movementOrders', 'offSiteEntries', 'butcherOrders', 'voiceDictionary'
+        'movementOrders', 'offSiteEntries', 'butcherOrders', 'voiceDictionary',
+        'labelTypes', 'labelProcessorConfigs', 'labelDefaults', 'labelBalances', 'labelTransactions'
       ];
       for (const k of sliceKeys) {
         if (prevState[k] !== nextState[k]) {
@@ -1903,6 +1936,30 @@ export const useInventory = (activeView: View = 'product') => {
           products: res.nextProducts,
           butcherOrders: res.nextOrders,
         };
+      });
+      return sendActionToServer(action);
+    }
+
+    if (
+      action.type === 'ADD_LABEL_TYPE' ||
+      action.type === 'EDIT_LABEL_TYPE' ||
+      action.type === 'DELETE_LABEL_TYPE' ||
+      action.type === 'UPSERT_LABEL_PROCESSOR_CONFIG' ||
+      action.type === 'DELETE_LABEL_PROCESSOR_CONFIG' ||
+      action.type === 'UPSERT_LABEL_DEFAULT_RULE' ||
+      action.type === 'DELETE_LABEL_DEFAULT_RULE' ||
+      action.type === 'RECEIVE_LABEL_STOCK' ||
+      action.type === 'TRANSFER_LABEL_STOCK' ||
+      action.type === 'ADJUST_LABEL_STOCK' ||
+      action.type === 'RECONCILE_LABEL_STOCK'
+    ) {
+      setState(prev => {
+        try {
+          const res = applyLabelAction(prev, action);
+          return res ? res.nextState : prev;
+        } catch {
+          return prev;
+        }
       });
       return sendActionToServer(action);
     }

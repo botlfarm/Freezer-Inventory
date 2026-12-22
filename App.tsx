@@ -225,7 +225,7 @@ function AppContent() {
 
   React.useEffect(() => {
     setButcherSearchFilterOpen(false);
-    if (currentView !== 'butcher_records' || butcherSubTab === 'import') {
+    if (currentView !== 'butcher_records' || butcherSubTab === 'import' || butcherSubTab === 'labels') {
       setButcherActiveFilterCount(0);
     }
   }, [currentView, butcherSubTab]);
@@ -1196,7 +1196,7 @@ function AppContent() {
     const initialSub = currentHash.includes('/') ? currentHash.replace(/^#\/?/, '').split('/')[1]?.split('?')[0] : null;
 
     const VALID_OFFSITE_SUBTABS = new Set(['sheet', 'import', 'hierarchy', 'history', 'active-movement', 'staging-worksheet']);
-    const VALID_BUTCHER_SUBTABS = new Set<ButcherSubTab>(['orders', 'spreadsheet', 'import', 'reports', 'review']);
+    const VALID_BUTCHER_SUBTABS = new Set<ButcherSubTab>(['orders', 'spreadsheet', 'import', 'reports', 'review', 'labels']);
     const initialParsed: View = (initialParsedRaw === 'offsite' && initialSub === 'traceability')
       ? 'traceability'
       : initialParsedRaw;
@@ -2655,6 +2655,7 @@ function AppContent() {
             isFilterPanelOpen={butcherSearchFilterOpen}
             filterPanelContainer={butcherFilterPortalEl}
             onActiveFilterCountChange={setButcherActiveFilterCount}
+            onOpenLabelSettings={() => setCurrentView('library', { libraryTab: 'label_settings' })}
           />
         );
       case 'traceability':
@@ -3437,6 +3438,20 @@ function AppContent() {
                         <span className="hidden sm:inline shrink-0">Reports</span>
                       </button>
                       <button
+                        id="butcher-tab-labels"
+                        type="button"
+                        onClick={() => handleButcherSubTabChange('labels')}
+                        className={`px-2 sm:px-3 py-1 text-[11px] sm:text-xs font-bold transition-all rounded-md cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                          butcherSubTab === 'labels'
+                            ? 'bg-cyan-400 text-slate-950 shadow-sm font-black'
+                            : 'text-cool-gray-300 hover:text-white hover:bg-cool-gray-800/40'
+                        }`}
+                        title="Pre-printed label roll inventory, transfers, on-site usage, and audit ledger"
+                      >
+                        <Tag className="w-3.5 h-3.5 shrink-0" />
+                        <span className="hidden sm:inline shrink-0">Labels</span>
+                      </button>
+                      <button
                         id="butcher-tab-review"
                         type="button"
                         onClick={() => handleButcherSubTabChange('review')}
@@ -3464,7 +3479,7 @@ function AppContent() {
                       </button>
                     </div>
 
-                    {butcherSubTab !== 'import' && (
+                    {butcherSubTab !== 'import' && butcherSubTab !== 'labels' && (
                       <div className="flex items-center gap-1.5 sm:gap-2">
                         <button
                           id="butcher-header-filters-toggle"
@@ -4833,7 +4848,7 @@ function AppContent() {
                 </div>
               </div>
             )}
-            {currentView === 'butcher_records' && butcherSubTab !== 'import' && (
+            {currentView === 'butcher_records' && butcherSubTab !== 'import' && butcherSubTab !== 'labels' && (
               <div
                 ref={setButcherFilterPortalEl}
                 id="butcher-header-filter-slot"

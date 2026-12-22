@@ -25,6 +25,8 @@ import { PWAInstallButton } from "../components/PWAInstallButton";
 import { UsersAndDevicesPanel } from "../components/UsersAndDevicesPanel";
 import { VoiceDictionaryManager } from "../components/VoiceDictionaryManager";
 import { ButcherSettingsPanel } from "../components/ButcherSettingsPanel";
+import { LabelSettingsPanel } from "../components/LabelSettingsPanel";
+import { formatLabelCount, getCustomListLabelDisplay } from "../utils/labelInventory";
 import { SpeciesPrimalsManager } from "../components/SpeciesPrimalsManager";
 import { PrimalSelect, BULK_PRIMAL_NO_CHANGE, BULK_PRIMAL_CLEAR } from "../components/PrimalSelect";
 import { ManagementForms, ManageFreezers } from "../components/ManagementForms";
@@ -469,6 +471,8 @@ const LibraryView: React.FC<{
         handleSwitchTab("offsite_settings");
       } else if (e?.detail === "butcher_settings") {
         handleSwitchTab("butcher_settings");
+      } else if (e?.detail === "label_settings") {
+        handleSwitchTab("label_settings");
       } else if (e?.detail === "general") {
         handleSwitchTab("settings");
       }
@@ -3572,6 +3576,16 @@ const LibraryView: React.FC<{
           />
         );
       }
+      case "label_settings": {
+        return (
+          <LabelSettingsPanel
+            state={state}
+            dispatch={dispatch}
+            onNavigateToNotifications={() => handleSwitchTab("notifications")}
+            onNavigateToLocations={() => handleSwitchTab("locations")}
+          />
+        );
+      }
       case "settings": {
         if (!authLoaded) {
           return (
@@ -4587,6 +4601,7 @@ const LibraryView: React.FC<{
       case 'photos': return <Images className="w-4 h-4 shrink-0" />;
       case 'offsite_settings': return <Truck className="w-4 h-4 shrink-0" />;
       case 'butcher_settings': return <Scale className="w-4 h-4 shrink-0" />;
+      case 'label_settings': return <TagIcon className="w-4 h-4 shrink-0" />;
       case 'voice_dictionary': return <Mic className="w-4 h-4 shrink-0" />;
       case 'import': return <Database className="w-4 h-4 shrink-0" />;
       case 'users_devices': return <Users className="w-4 h-4 shrink-0" />;
@@ -6114,35 +6129,51 @@ export const ManageLists: React.FC<{
     state.products.forEach((p) => {
       if (p.primaryCategory) cats.add(p.primaryCategory);
     });
+    if ((activeList?.items || []).some((it) => it.itemKind === "label" || String(it.productId || "").startsWith("label:"))) {
+      cats.add("Labels");
+    }
     return Array.from(cats).sort((a, b) =>
       a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }),
     );
-  }, [state.products]);
+  }, [state.products, activeList]);
 
   const filteredListItems = useMemo(() => {
     if (!activeList || !activeList.items) return [];
+    const q = listSearch.toLowerCase();
     return activeList.items.filter((item) => {
+      const labelDisplay = getCustomListLabelDisplay(item, state);
+      if (labelDisplay) {
+        const matchesSearch =
+          !q ||
+          labelDisplay.title.toLowerCase().includes(q) ||
+          labelDisplay.subtitle.toLowerCase().includes(q) ||
+          (item.notes && item.notes.toLowerCase().includes(q));
+        const matchesCategory = listCategory === "all" || listCategory === "Labels";
+        return matchesSearch && matchesCategory;
+      }
       const prod = state.products.find((p) => p.id === item.productId);
       if (!prod) return false;
       const matchesSearch =
-        prod.name.toLowerCase().includes(listSearch.toLowerCase()) ||
-        (prod.subCategory && prod.subCategory.toLowerCase().includes(listSearch.toLowerCase())) ||
-        (item.notes && item.notes.toLowerCase().includes(listSearch.toLowerCase()));
+        prod.name.toLowerCase().includes(q) ||
+        (prod.subCategory && prod.subCategory.toLowerCase().includes(q)) ||
+        (item.notes && item.notes.toLowerCase().includes(q));
       const matchesCategory = listCategory === "all" || prod.primaryCategory === listCategory;
       return matchesSearch && matchesCategory;
     });
-  }, [activeList, state.products, listSearch, listCategory]);
+  }, [activeList, state, listSearch, listCategory]);
 
   const groupedFilteredItems = useMemo(() => {
     const groups: Record<string, typeof filteredListItems> = {};
     filteredListItems.forEach((item) => {
-      const prod = state.products.find((p) => p.id === item.productId);
-      const cat = prod?.primaryCategory || "Uncategorized";
+      const labelDisplay = getCustomListLabelDisplay(item, state);
+      const cat = labelDisplay
+        ? "Labels"
+        : state.products.find((p) => p.id === item.productId)?.primaryCategory || "Uncategorized";
       if (!groups[cat]) groups[cat] = [];
       groups[cat].push(item);
     });
     return groups;
-  }, [filteredListItems, state.products]);
+  }, [filteredListItems, state]);
 
   // --- Bulk Matrix Spreadsheet Grid States ---
   const [matrixSearch, setMatrixSearch] = useState("");
@@ -6379,6 +6410,111 @@ export const ManageLists: React.FC<{
 
   const renderTableRows = (itemsToRender: CustomList["items"], currentList: CustomList) => {
     return itemsToRender.map((item) => {
+      const labelDisplay = getCustomListLabelDisplay(item, state);
+      if (labelDisplay) {
+        const statusTone =
+          labelDisplay.status === "out"
+            ? "text-rose-400 bg-rose-950/30 border border-rose-500/30"
+            : labelDisplay.status === "low"
+              ? "text-amber-400 bg-amber-950/25 border border-amber-500/30"
+              : "text-emerald-400 bg-emerald-950/20 border border-emerald-500/25";
+        return (
+          <tr key={item.productId} className="hover:bg-cool-gray-900/35 transition-all">
+            <td className="py-3 px-3">
+              <div className="font-bold text-cool-gray-100 text-sm flex items-center gap-1.5">
+                <TagIcon className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                <span>{labelDisplay.title}</span>
+              </div>
+              <div className="text-[11px] text-cool-gray-400">
+                Label Inventory · {labelDisplay.subtitle}
+              </div>
+            </td>
+            <td className="py-3 px-3 text-center">
+              <div className="flex flex-col items-center justify-center gap-1">
+                <span className={`text-xs font-bold px-2 py-0.5 rounded font-mono tabular-nums ${statusTone}`}>
+                  {formatLabelCount(labelDisplay.currentLabels)} labels
+                </span>
+                <span className="text-[11px] text-cool-gray-400 font-mono tabular-nums">
+                  {labelDisplay.rollsText}
+                  {labelDisplay.thresholdLabels ? ` · Min ${formatLabelCount(labelDisplay.thresholdLabels)}` : ""}
+                </span>
+              </div>
+            </td>
+            {currentList.allowNotes && (
+              <td className="py-3 px-3">
+                <div className="flex items-center gap-1.5">
+                  <FileText className="w-3.5 h-3.5 text-cool-gray-500 shrink-0" />
+                  <input
+                    type="text"
+                    value={item.notes || ""}
+                    onChange={(e) => {
+                      dispatch({
+                        type: "UPDATE_LIST_ITEM_NOTE",
+                        payload: {
+                          listId: currentList.id,
+                          productId: item.productId,
+                          notes: e.target.value,
+                        },
+                      });
+                    }}
+                    placeholder="Label restock note..."
+                    className="w-full bg-cool-gray-950 border border-cool-gray-800 hover:border-cool-gray-700 rounded-md px-2.5 py-1.5 text-white placeholder-cool-gray-600 focus:outline-none focus:border-cyan-500 transition-colors text-xs"
+                  />
+                </div>
+              </td>
+            )}
+            {currentList.notificationEnabled && (
+              <td className="py-3 px-3 text-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    dispatch({
+                      type: "TOGGLE_LIST_ITEM_NOTIFICATION",
+                      payload: {
+                        listId: currentList.id,
+                        productId: item.productId,
+                        notifyEnabled: !(item.notifyEnabled !== false),
+                      },
+                    });
+                  }}
+                  className={`p-1.5 rounded-full border transition-all cursor-pointer ${
+                    item.notifyEnabled !== false
+                      ? "bg-amber-950/40 text-amber-400 border-amber-900/30"
+                      : "bg-cool-gray-900 text-cool-gray-600 border-cool-gray-800"
+                  }`}
+                  title={
+                    item.notifyEnabled !== false
+                      ? "Disable daily digest for this label"
+                      : "Enable daily digest for this label"
+                  }
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                </button>
+              </td>
+            )}
+            <td className="py-3 px-3 text-right">
+              <button
+                type="button"
+                onClick={() => {
+                  dispatch({
+                    type: "TOGGLE_PRODUCT_ON_LIST",
+                    payload: {
+                      listId: currentList.id,
+                      productId: item.productId,
+                      forceState: false,
+                    },
+                  });
+                }}
+                className="p-1.5 text-rose-400 hover:bg-rose-950/30 hover:text-rose-300 rounded transition cursor-pointer"
+                title="Remove label from list"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </td>
+          </tr>
+        );
+      }
+
       const prod = state.products.find((p) => p.id === item.productId);
       if (!prod) return null;
 

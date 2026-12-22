@@ -15,7 +15,8 @@ export type LibraryTab =
   | 'pwa'
   | 'voice_dictionary'
   | 'offsite_settings'
-  | 'butcher_settings';
+  | 'butcher_settings'
+  | 'label_settings';
 
 export type LibraryGroupId = 'catalog' | 'operations' | 'admin';
 
@@ -118,6 +119,14 @@ export const LIBRARY_SECTIONS: LibrarySectionMeta[] = [
     label: 'Butcher Settings',
     shortLabel: 'Butcher',
     description: 'Manage butcher order tags, yield baseline rules, anomaly sensitivity, and document link types.',
+    adminOnly: false,
+  },
+  {
+    id: 'label_settings',
+    groupId: 'operations',
+    label: 'Label Settings',
+    shortLabel: 'Labels',
+    description: 'Define pre-printed label rolls, butcher & species defaults, processor wastage rates, and low-stock alerts.',
     adminOnly: false,
   },
   {
